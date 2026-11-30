@@ -7,7 +7,7 @@ out what works and fix what doesn't.
 
 Owner: Brian (GitHub `Corteil`), prefers Python / MicroPython / CircuitPython.
 Repo: https://github.com/Corteil/Tildagon-gallery, branch `initial-gallery-app`.
-HDMI hexpansion repo: https://github.com/Corteil/rp2350-hdmi-hexpansion
+HDMI hexpansion repo: https://github.com/Corteil/tildagon-HDMI-hextension
 (plan PR #2, branch `docs/stills-second-screen-plan`, file `hdmi-stills-mode-plan.md`).
 
 ## What the app is
