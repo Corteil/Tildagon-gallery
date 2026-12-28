@@ -394,15 +394,21 @@ free_block[0] = 12544
 sh._measure(sh.files[0]); assert sh._note[0] == "Not enough memory" and sh._rect is None
 free_block[0] = 900000
 sh._measure(sh.files[0]); assert sh._note is None and sh._rect
-# a picture is unpacked and then copied: there must be room for both, or the badge crashes
+# a picture is in memory three times, after its file and a JPEG's workspace: there must be room for all
+# of it, or the badge crashes. Measured with the badge's own drawing code on a PC: (KB needed, what for)
+for name, px, size, least in (("a.jpg", 240 * 180, 11 << 10, 488), ("a.jpg", 240 * 180, 57 << 10, 593), ("a.jpg", 240 * 240, 14 << 10, 626),
+                              ("a.jpg", 240 * 240, 75 << 10, 770), ("a.PNG", 240 * 240, 140 << 10, 817), ("a.gif", 240 * 240, 77 << 10, 753),
+                              ("a.jpg", 120 * 90, 15 << 10, 168), ("a.png", 120 * 90, 26 << 10, 139)):
+    assert least << 10 <= gapp._memory(px, name, size) < 880 << 10, (name, px, size)
 from PIL import Image as _I
 _d = tempfile.mkdtemp(); _I.new("RGB", (240, 180)).save(_d + "/a.jpg"); _I.new("RGBA", (240, 240)).save(_d + "/b.png")
-for f, need in (("a.jpg", 2 * 240 * 180 * 3), ("b.png", 2 * 240 * 240 * 4)):
-    free_block[0] = need; sh._measure(_d + "/" + f); assert sh._note and sh._rect is None
+for f, need in (("a.jpg", 12 * 240 * 180), ("b.png", 12 * 240 * 240)):
+    need += os.path.getsize(_d + "/" + f)
+    free_block[0] = need + gapp.SPARE - 1; sh._measure(_d + "/" + f); assert sh._note and sh._rect is None
     free_block[0] = need + gapp.SPARE; sh._measure(_d + "/" + f); assert sh._rect and not sh._note
 # a big photo is drawn from its shrunk copy, in its own shape
 _I.new("RGB", (400, 300)).save(_d + "/c.jpg"); free_block[0] = 900000
-sh._measure(_d + "/c.jpg"); assert sh._need == 2 * 240 * 180 * 3 + gapp.SPARE
+sh._measure(_d + "/c.jpg"); assert sh._need == 12 * 240 * 180 + 2 * gapp.SPARE
 os.remove(_d + "/c.jpg")
 # pictures drawn before are freed: a model of the badge's 32 places (ctx_define_texture in its ctx.h)
 class Slots(Ctx):
