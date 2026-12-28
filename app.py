@@ -13,6 +13,7 @@ from . import storage
 from . import keep
 from . import stage
 from . import hdmi
+from . import look
 
 LAYOUT = 0                 # index into LAYOUTS
 TOUCH_STEP = 1.0           # pads of finger travel round the ring per image
@@ -21,10 +22,12 @@ TOUCH_STEP = 1.0           # pads of finger travel round the ring per image
 # badge's real limit with `tools/prepare.py --test-ladder`, then raise or
 # lower this. 0 turns the check off.
 MAX_PIXELS = 240 * 240
-UNPACK = 200 * 1024     # bytes in one piece without which a picture can't be unpacked: it would be black
-# The tiles of the home carousel: (name, colour). LEFT/RIGHT move between them, OK opens one.
-HOME = (("Pictures", (0.45, 0.3, 0.7)), ("Slideshow", (0.1, 0.6, 0.3)),
-        ("Search", (0.2, 0.5, 0.9)), ("Settings", (0.55, 0.55, 0.65)))
+PLUG_MS = 500           # how often to look whether the HDMI hexpansion is plugged in
+RESIZING = ("Resizing...",)
+SPARE = 32 * 1024       # besides the picture itself (twice), for its file and the unpacking
+# The tiles of the home carousel: (name, its icon's colour). LEFT/RIGHT move between them, C opens one.
+HOME = (("Pictures", (0.7, 0.55, 1)), ("Slideshow", (0.3, 0.8, 0.5)),
+        ("Search", (0.35, 0.65, 1)), ("Settings", (0.7, 0.7, 0.78)))
 CHARS = "abcdefghijklmnopqrstuvwxyz0123456789 -_."   # on-badge search keyboard
 DEBUG = False   # print progress lines (with free memory) over USB; turn off when not hunting a crash
 PREPARE_FIRST = False   # True: with HDMI on, prepare the first slideshow pictures before the TV is taken over
@@ -78,6 +81,7 @@ class GalleryApp(app.App):
     def __init__(self):
         super().__init__()
         self.inputs = Inputs(self)
+        look.load()
         self.scroller = TouchScroller(step=TOUCH_STEP, period=PADS)
         saved = storage.load()
         try:
@@ -85,10 +89,13 @@ class GalleryApp(app.App):
         except ValueError:
             self.seconds = 5
         self.hdmi = hdmi.SecondScreen()
-        self.hdmi_on = saved.get("hdmi") == "1"
+        self.hdmi_want = saved.get("hdmi") == "1"   # the setting
+        self.hdmi_on = self.hdmi_want and hdmi.fitted() is not False    # and the hexpansion is there to use
+        self._plug_ms = 0
         if self.hdmi_on:
             self.hdmi.switch_on()   # the TV mirrors the badge from the start, no HDMI Manager needed
         self._hdmi_path = None     # the picture the TV is showing
+        self._copy = None          # (a picture, its full-colour copy or None), the last one looked for
         self._hdmi_failed = False  # tried and couldn't: don't retry every frame
         self.shuffle = saved.get("shuffle") == "1"
         self.loop = saved.get("loop", "1") == "1"
@@ -110,10 +117,14 @@ class GalleryApp(app.App):
             pass
         self._thumbs = {}      # picture -> its thumbnail path, or None if not made yet
         self._row = 0          # settings screen: selected row
-        self.state = "home"    # home, browse, view, search, settings, storage or show
+        self._still = 0        # ms since the last key: a long picked line scrolls
+        self._sure = 0         # the answer picked in "Delete kept pictures"
+        self._place = ""       # what to call the card or badge the pictures are on
+        self.state = "home"    # home, browse, view, search, settings, storage, clear or show
         self._tile = 0         # home carousel: selected tile
         self._shown = None     # picture the viewer has measured
         self._rect = None      # where to draw it
+        self._need = 0         # memory it takes to draw it
         self._note = None      # lines to show instead, if it can't be drawn
         self._wait = False     # too big: a shrunk copy is being made
         self._small = None     # (picture, its shrunk copy or None), once tried
@@ -139,6 +150,8 @@ class GalleryApp(app.App):
             except Exception:
                 pass
         self._since = 0        # slideshow clock, ms
+        self._seen = None      # the last picture to appear, on the monitor if that is in use, else here
+        self._timed = None     # the picture the slideshow clock is running for
         self._paused = False
         self._prepared = set() # slideshow pictures made ready
         self._show_ready = True  # (with HDMI on) the first ones are ready, so the TV may be taken over
@@ -152,6 +165,7 @@ class GalleryApp(app.App):
         self.folder = folder
         if root:
             self.root = root
+            self._place = storage.title(root)
         self.pics = scanner.list_images(folder, self.sort)
         self.albums = ["@dir:" + d for d in scanner.list_dirs(folder)] if folder != storage.KEPT else []
         self.query = ""
@@ -201,15 +215,40 @@ class GalleryApp(app.App):
         except Exception:
             pass
 
-    def _toast(self, text, ms=1500):
+    def _toast(self, text, ms=2500):
         self._toast_text = text
         self._toast_ms = ms
 
+    def _hdmi_check(self, delta):
+        """Every half second: has the HDMI hexpansion been plugged in or taken out?"""
+        self._plug_ms += delta
+        if self._plug_ms < PLUG_MS:
+            return
+        self._plug_ms = 0
+        there = hdmi.fitted()
+        if there is False and self.hdmi_on:
+            self.hdmi_on = False
+            self.hdmi.unplugged()
+            self._toast("HDMI unplugged")
+        elif there and self.hdmi_want and not self.hdmi_on:
+            self.hdmi_on = True
+            self._toast("HDMI found" if self.hdmi.switch_on() else self.hdmi.error)
+        else:
+            return
+        self._hdmi_path = None
+        self._hdmi_failed = False
+        self._shown = None          # what is up now is drawn again, where it belongs
+        self._prepared = set()
+        self._show_ready = True
+
     # ---- input -------------------------------------------------------
     def update(self, delta):
-        self.inputs.bind()  # no-op unless we were unbound on minimise
+        if self.inputs.bind():      # unbound on minimise: we are back
+            look.load()             # another app may have changed the colours
+        self._still += delta
         if self._toast_ms > 0:
             self._toast_ms -= delta
+        self._hdmi_check(delta)
         self._clock(delta)
 
         steps = self.scroller.update(self.inputs.touch_position())
@@ -223,6 +262,7 @@ class GalleryApp(app.App):
                     self.sel = self._show_step(self.sel, d) if self.state == "show" else self._step(d)
 
         for key in self.inputs.keys(delta):
+            self._still = 0
             if self._key(key):
                 return
         if self.hdmi.active and self.state not in ("view", "show"):
@@ -250,7 +290,7 @@ class GalleryApp(app.App):
             self.state = "home"
         elif self.state == "view":
             self.state = "browse"
-        elif self.state == "storage":
+        elif self.state in ("storage", "clear"):
             self.state = "settings"
         elif self.state in ("search", "settings"):
             self.state = "home"
@@ -330,10 +370,10 @@ class GalleryApp(app.App):
                     self.state = "browse"
         else:
             r = keep.add(path)
-            msg = {"kept": "Kept %d/%d" % (keep.count(), keep.MAX_KEEP),
+            msg = {"kept": "Kept %d of %d" % (keep.count(), keep.MAX_KEEP),
                    "replaced": "Kept (oldest dropped)",
                    "already": "Already kept",
-                   "full": "Flash is full",
+                   "full": "Badge is full",
                    "failed": "Can't keep it"}[r]
         self._shown = None
         self.inputs.flush()
@@ -358,15 +398,23 @@ class GalleryApp(app.App):
             self.state = "browse"
 
     ROWS = ("Source", "Layout", "Slide timer", "Slide order", "Loop slideshow", "Captions",
-            "HDMI screen", "Kept size", "Sort", "Clear kept")
+            "HDMI screen", "Round mask", "Kept size", "Sort", "Colours", "Delete kept")
 
     def _k_settings(self, key):
         if key in ("UP", "PREV"):
             self._row = max(0, self._row - 1)
         elif key in ("DOWN", "NEXT"):
             self._row = min(len(self.ROWS) - 1, self._row + 1)
-        elif key in ("LEFT", "RIGHT"):
-            d = 1 if key == "RIGHT" else -1
+        elif key == "CONFIRM" and self.ROWS[self._row] == "Source":
+            self._start_storage()
+        elif key == "CONFIRM" and self.ROWS[self._row] == "Delete kept":
+            if keep.count():
+                self._sure = 0
+                self.state = "clear"
+            else:
+                self._toast("Nothing kept")
+        elif key in ("LEFT", "RIGHT", "CONFIRM"):    # C changes a value too, always onwards
+            d = -1 if key == "LEFT" else 1
             r = self.ROWS[self._row]
             if r == "Layout":
                 self.layout_no = (self.layout_no + d) % len(LAYOUTS)
@@ -385,41 +433,54 @@ class GalleryApp(app.App):
                 self.captions = not self.captions
                 storage.save(captions=int(self.captions))
             elif r == "HDMI screen":
-                self.hdmi_on = not self.hdmi_on
-                storage.save(hdmi=int(self.hdmi_on))
+                self.hdmi_want = not self.hdmi_want
+                storage.save(hdmi=int(self.hdmi_want))
+                self.hdmi_on = self.hdmi_want and hdmi.fitted() is not False
                 self._hdmi_failed = False
-                if self.hdmi_on and not self.hdmi.switch_on():
-                    self._toast(self.hdmi.error)
+                if self.hdmi_want and not (self.hdmi_on and self.hdmi.switch_on()):
+                    self._toast(self.hdmi.error if self.hdmi_on else "No HDMI hexpansion found")
                 if not self.hdmi_on:
                     self.hdmi.stop()   # the mirror takes over again
                     self._hdmi_path = None
+            elif r == "Round mask":
+                hdmi.set_round_mask(not hdmi.round_mask())
             elif r == "Kept size":
                 sizes = keep.SIZES
                 keep.size = sizes[(sizes.index(keep.size) + d) % len(sizes)]
                 storage.save(keep_px=keep.size)
+            elif r == "Colours":
+                look.change(d)          # in every app
             elif r == "Sort":
                 names = [s for s, _ in SORTS]
                 self.sort = names[(names.index(self.sort) + d) % len(names)]
                 storage.save(sort=self.sort)
                 self.pics = scanner.list_images(self.folder, self.sort)
                 self._apply()
-        elif key == "CONFIRM" and self.ROWS[self._row] == "Source":
-            self._start_storage()
-        elif key == "CONFIRM" and self.ROWS[self._row] == "Clear kept":
-            for p in scanner.list_images(storage.KEPT):
-                keep.remove(p)
-            if self.folder == storage.KEPT:
-                self.pics = []
-                self._apply()
-            self._toast("Cleared")
+
+    def _k_clear(self, key):
+        """Delete kept pictures: sure? "Keep them" is picked."""
+        if key in ("UP", "LEFT", "PREV"):
+            self._sure = 0
+        elif key in ("DOWN", "RIGHT", "NEXT"):
+            self._sure = 1
+        elif key == "CONFIRM":
+            self.state = "settings"
+            if self._sure:
+                for p in scanner.list_images(storage.KEPT):
+                    keep.remove(p)
+                if self.folder == storage.KEPT:
+                    self.pics = []
+                    self._apply()
+                self._toast("Deleted")
 
     def _start_storage(self):
         self._opts = []
         for label, folder in storage.choices():
             if folder == storage.KEPT:
-                info = "%d/%d kept" % (keep.count(), keep.MAX_KEEP)
+                info = "%d of %d kept" % (keep.count(), keep.MAX_KEEP)
             else:
-                info = "%d pictures" % len(scanner.list_images(folder))
+                n = len(scanner.list_images(folder))
+                info = "%d picture%s" % (n, "" if n == 1 else "s")
             self._opts.append((label, folder, info))
         self._opt = 0
         for i, o in enumerate(self._opts):
@@ -445,7 +506,10 @@ class GalleryApp(app.App):
         if self.sel < self._first:   # an album is selected
             self.sel = self._first
         dbg("slideshow: start, stage.start")
-        stage.start()
+        # Not with the monitor: Python takes 512 KB for the RAM disk, the second screen needs that
+        # memory, and drawing from the card is as quick (measured: 0.2 s either way).
+        if not self.hdmi_on:
+            stage.start()
         dbg("slideshow: staged disk ready")
         self._order = list(range(self._first, len(self.entries)))
         if self.shuffle:   # the one on screen first, then the rest in a random order
@@ -457,6 +521,7 @@ class GalleryApp(app.App):
         self._prepared = set()
         self._views = {}
         self._since = 0
+        self._seen = self._timed = None
         self._paused = False
         self._shown = None
         self._show_ready = not (self.hdmi_on and PREPARE_FIRST)   # (see PREPARE_FIRST)
@@ -478,6 +543,12 @@ class GalleryApp(app.App):
     def _clock(self, delta):
         """Slideshow timer: move on when the time is up and the next picture is ready."""
         if self.state != "show" or self._paused or not self.files:
+            return
+        path = self.entries[self.sel]
+        if self._timed != path:         # its time starts when it can be seen, however long it took to load
+            if self._seen == path:
+                self._timed = path
+                self._since = 0         # (this delta is the loading)
             return
         self._since += delta
         if self._since >= self.seconds * 1000:
@@ -532,6 +603,15 @@ class GalleryApp(app.App):
                 self.inputs.flush()
                 return
 
+    def _full(self, path):
+        """The picture's full-colour copy, if there is one and the monitor can show it now, or None."""
+        if not self.hdmi_on or not self.hdmi.can_photo():
+            return None
+        if self._copy is None or self._copy[0] != path:
+            full = scanner.hdmi_path(path)
+            self._copy = (path, full if scanner.exists(full) else None)
+        return self._copy[1]
+
     def _hdmi_sync(self):
         """Put the picture being viewed on the TV. True if that took this frame."""
         if not self.hdmi_on or self.state not in ("view", "show"):
@@ -539,13 +619,28 @@ class GalleryApp(app.App):
         if self.state == "show" and not self._show_ready and not self.hdmi.active:
             return False        # still getting the first pictures ready: leave the TV on the mirror
         path = self.entries[self.sel]
-        if self._shown != path or not self._rect or self._hdmi_path == path:
-            return False        # not measured yet, can't be drawn, or already up
-        if not self.hdmi.active:
+        if self._shown != path or self._hdmi_path == path:
+            return False        # not measured yet, or already up
+        full = self._full(path)
+        if full:
+            t0 = ticks_ms()
+            shown = self.hdmi.photo(full)
+            self._lap = "%s: full colour %d ms" % (path.rsplit("/", 1)[-1], ticks_diff(ticks_ms(), t0))
+            self.inputs.flush()
+            if shown:
+                self._hdmi_path = self._seen = path
+                self._wait = False      # the badge's own screen won't need a shrunk copy
+                return True
+            self._prepared = set()      # the slideshow needs the ordinary way after all
+        if not self._rect:
+            return False        # can't be drawn
+        if self.hdmi.screen is None:     # not started, or showing full-colour pictures until now
             if self._hdmi_failed:
                 return False
             dbg("hdmi: starting second screen")
             if not self.hdmi.start():
+                self.hdmi.stop()        # don't leave the last full-colour picture up
+                self._hdmi_path = None
                 self._hdmi_failed = True
                 self._toast(self.hdmi.error)
                 return False
@@ -554,6 +649,13 @@ class GalleryApp(app.App):
             self.hdmi.refresh()      # the draw below is slow: start its silence from now
             t0 = ticks_ms()
             c = self.hdmi.ctx()
+            self._forget(c)
+            if self._no_room():     # the second screen takes some as well
+                self.hdmi.stop()
+                self._hdmi_path = None
+                self._hdmi_failed = True
+                self._toast("Not enough memory for HDMI")
+                return False
             c.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
             try:
                 c.image(self._ram or self._draw_path, *self._rect)
@@ -568,7 +670,7 @@ class GalleryApp(app.App):
             t1 = ticks_ms()
             self.hdmi.show(c)
             self._lap = "%s: draw %d ms, send %d ms" % (path.rsplit("/", 1)[-1], ticks_diff(t1, t0), ticks_diff(ticks_ms(), t1))
-            self._hdmi_path = path
+            self._hdmi_path = self._seen = path
         except Exception as e:
             print("gallery: HDMI draw failed", repr(e))
             self.hdmi.stop()
@@ -601,12 +703,17 @@ class GalleryApp(app.App):
             return
         for p in window:
             if p not in self._prepared:
+                if self._full(p):       # it goes to the monitor as it is
+                    self._prepared.add(p)
+                    continue
                 view = p
                 size = imginfo.size(p)
                 if size and MAX_PIXELS and size[0] * size[1] > MAX_PIXELS and thumbs.available:
                     view = thumbs.shrunk(p) or p      # (slow, but only the first time for each picture)
                     self.inputs.flush()
                 self._views[p] = view
+                if self._wait and p == self._shown:
+                    self._shown = None      # it said "Resizing...": measure again, now with the small copy
                 dbg("prepare", view.rsplit("/", 1)[-1])
                 if not stage.begin(view) or stage.step(COPY_MS):
                     self._prepared.add(p)
@@ -646,12 +753,14 @@ class GalleryApp(app.App):
             self._draw_storage(ctx)
         elif self.state == "settings":
             self._draw_settings(ctx)
+        elif self.state == "clear":
+            self._draw_clear(ctx)
         elif self.state in ("view", "show"):
             self._draw_view(ctx)
         else:
             self._draw_browse(ctx)
         if self._toast_ms > 0 and self._toast_text:
-            self._text(ctx, self._toast_text, 0, 88, 14, bg=True)
+            look.message(ctx, self._toast_text, y=40)
         ctx.restore()
 
     def _text(self, ctx, text, x, y, size, bg=False, rgb=(1, 1, 1)):
@@ -665,36 +774,74 @@ class GalleryApp(app.App):
         ctx.move_to(x, y).text(text)
 
     def _message(self, ctx, *lines, dy=0):
-        y = dy - 9 * (len(lines) - 1)
+        y = dy - 12 * (len(lines) - 1)
         for line in lines:
-            self._text(ctx, line[:22], 0, y, 14)
-            y += 18
+            look.text(ctx, line, y, tail=4)     # the end of a file's name says what it is
+            y += 24
+
+    def _mark(self, ctx, y, up):
+        """A small arrow: there is more this way."""
+        ctx.rgb(*look.colour("MUTED"))
+        ctx.begin_path()
+        ctx.move_to(-7, y + (4 if up else -4))
+        ctx.line_to(7, y + (4 if up else -4))
+        ctx.line_to(0, y - (4 if up else -4))
+        ctx.close_path()
+        ctx.fill()
+
+    def _list(self, ctx, rows, picked, shown=5):
+        """Lines from y = -60, 25 apart, with the picked one near the middle."""
+        first = max(0, min(picked - shown // 2, len(rows) - shown))
+        for k, row in enumerate(rows[first:first + shown]):
+            look.line(ctx, row, -60 + 25 * k, first + k == picked, self._still)
+        if first > 0:
+            self._mark(ctx, -79, True)
+        if first + shown < len(rows):
+            self._mark(ctx, -60 + 25 * shown - 5, False)
+        return first
 
     def _draw_search(self, ctx):
-        self._text(ctx, "Search", 0, -85, 16, rgb=(0.5, 0.8, 1))
-        self._text(ctx, (self._q + "_")[-14:], 0, -50, 20)
+        look.title(ctx, "Search")
+        look.text(ctx, (self._q + "_")[-14:], -62)
         ch = CHARS[self._pick]
-        self._text(ctx, "space" if ch == " " else "< %s >" % ch, 0, -10, 26, rgb=(1, 0.9, 0.3))
+        if self.inputs.keyboard:
+            look.text(ctx, "Type part of a name", -14)
+        else:
+            self._mark(ctx, -38, True)
+            look.text(ctx, "space" if ch == " " else ch, -14, size=look.BIG)
+            self._mark(ctx, 10, False)
         q = self._q.strip().lower()
         n = len([p for p in self.pics if q in p.rpartition("/")[2].lower()])
-        self._text(ctx, "%d match%s" % (n, "" if n == 1 else "es"), 0, 30, 14)
-        self._text(ctx, "UP/DN letter  R add  L del", 0, 65, 11)
-        self._text(ctx, "OK search  F cancel", 0, 82, 11)
+        look.text(ctx, "%d match%s" % (n, "" if n == 1 else "es"), 30)
+        look.text(ctx, "Backspace: delete" if self.inputs.keyboard else self.inputs.hint(B="add", E="delete"),
+                  54, "MUTED", look.tiny())
+        look.hint(ctx, self.inputs.hint(C="search", F="back"))
 
     def _draw_storage(self, ctx):
-        self._text(ctx, "Storage", 0, -85, 16, rgb=(1, 0.7, 0.4))
-        first = max(0, min(self._opt - 1, len(self._opts) - 3))
-        for k, (label, folder, info) in enumerate(self._opts[first:first + 3]):
-            i = first + k
-            y = -45 + k * 42
-            if i == self._opt:
-                ctx.rgb(1, 1, 1)
-                ctx.line_width = 2
-                ctx.rectangle(-85, y - 18, 170, 38).stroke()
-            self._text(ctx, ("* " if folder == self.folder else "") + label, 0, y - 6, 15)
-            self._text(ctx, info, 0, y + 10, 11, rgb=(0.7, 0.7, 0.7))
-        if len(self._opts) == 1:
-            self._text(ctx, "no SD card found", 0, 85, 11)
+        look.title(ctx, "Select source")
+        first = self._list(ctx, [label for label, _, _ in self._opts], self._opt, 3)
+        for k, (label, folder, info) in enumerate(self._opts):
+            if folder == self.root and first <= k < first + 3:   # a dot beside the one in use
+                ctx.rgb(*look.colour("TEXT"))
+                ctx.begin_path()
+                ctx.arc(-108 if k > first else -96, -60 + 25 * (k - first), 4, 0, 2 * pi, 0)
+                ctx.fill()
+        _, folder, info = self._opts[self._opt]
+        look.text(ctx, info, 32)
+        if folder == self.root:
+            look.text(ctx, "In use", 55)
+        elif len(self._opts) == 1:
+            look.text(ctx, "No SD card", 55, "WARN")
+        look.hint(ctx, self.inputs.hint(C="choose", F="back"))
+
+    def _draw_clear(self, ctx):
+        look.title(ctx, "Delete kept")
+        n = keep.count()
+        look.text(ctx, "Delete the %d picture%s" % (n, "" if n == 1 else "s"), -52)
+        look.text(ctx, "kept on the badge?", -28)
+        for i, row in enumerate(("Keep them", "Delete them")):
+            look.line(ctx, row, 12 + 28 * i, i == self._sure)
+        look.hint(ctx, self.inputs.hint(C="choose", F="back"))
 
     def _album_cell(self, ctx, e, x, y, w, h):
         name = e.rsplit("/", 1)[-1]
@@ -709,12 +856,11 @@ class GalleryApp(app.App):
     def _home_sub(self, name):
         """The small line under a home tile's name."""
         if name == "Pictures":
-            where = "Flash" if self.root == storage.KEPT else self.root.split("/")[1][:9]
-            return "%d in %s" % (len(self.files), where)
+            return "%d on %s" % (len(self.files), self._place.split(" (")[0])    # with the port it is too wide
         if name == "Slideshow":
             return "%d s each" % self.seconds
         if name == "Search":
-            return self.query[:12] or "by name"
+            return self.query[:12] or "By name"
         return LAYOUTS[self.layout_no][0][:12]
 
     def _icon(self, ctx, name, rgb):
@@ -749,17 +895,25 @@ class GalleryApp(app.App):
 
     def _draw_home(self, ctx):
         name, rgb = HOME[self._tile]
-        self._icon(ctx, name, rgb)
-        self._text(ctx, name, 0, 36, 24, rgb=rgb)
-        self._text(ctx, self._home_sub(name), 0, 62, 13, rgb=(0.75, 0.75, 0.75))
-        for i in range(len(HOME)):   # one dot per tile
-            c = 1.0 if i == self._tile else 0.35
-            ctx.rgb(c, c, c)
+        look.title(ctx, "Gallery")
+        self._icon(ctx, name, look.colour("TEXT") if look.which() == 1 else rgb)
+        look.text(ctx, name, 22, size=look.BIG)
+        look.text(ctx, self._home_sub(name), 45)
+        for i in range(len(HOME)):   # one dot per tile: the open one is bigger, not only brighter
+            on = i == self._tile
+            ctx.rgb(*look.colour("TEXT" if on else "MUTED"))
             ctx.begin_path()
-            ctx.arc(-24 + 16 * i, 88, 4, 0, 2 * pi, 0)
+            ctx.arc(-24 + 16 * i, 62, 4 if on else 2, 0, 2 * pi, 0)
             ctx.fill()
-        self._text(ctx, "<", -88, -10, 22, rgb=(0.6, 0.6, 0.6))
-        self._text(ctx, ">", 88, -10, 22, rgb=(0.6, 0.6, 0.6))
+        ctx.rgb(*look.colour("MUTED"))
+        for d in (-1, 1):            # arrows: there is more to the left and the right
+            ctx.begin_path()
+            ctx.move_to(d * 92, -40)
+            ctx.line_to(d * 92, -20)
+            ctx.line_to(d * 104, -30)
+            ctx.close_path()
+            ctx.fill()
+        look.hint(ctx, self.inputs.hint(C="open", F="leave"))
 
     def _outline(self, ctx, x, y, w, h):
         """Begin the path of a tile's shape: a rectangle, or a hexagon."""
@@ -814,41 +968,34 @@ class GalleryApp(app.App):
                 ctx.line_width = 3
                 ctx.stroke()
         if not self.files:
-            short = self.folder.split("/")[1] if self.folder.count("/") > 1 else self.folder
-            self._text(ctx, ("No match: " + self.query)[:20] if self.query else "No images: " + short[:12],
-                       0, 100, 12, bg=True)
+            if self.query:
+                self._message(ctx, "No match for", self.query)
+            elif self.entries:
+                pass            # only albums here
+            elif self.folder == storage.KEPT:
+                self._message(ctx, "Nothing kept yet.", "C on a picture", "keeps a copy here")
+            else:
+                self._message(ctx, "No pictures on", self._place + ".", "Put some in its", "Pictures folder")
 
     def _draw_settings(self, ctx):
-        self._text(ctx, "Settings", 0, -88, 16, rgb=(0.8, 0.8, 0.9))
-        where = "Flash" if self.root == storage.KEPT else self.root.split("/")[1][:9]
+        look.title(ctx, "Settings")
         vals = {
-            "Source": where + " >",
-            "Layout": "< %s >" % LAYOUTS[self.layout_no][0],
-            "Slide timer": "< %d s >" % self.seconds,
-            "Slide order": "< %s >" % ("Shuffle" if self.shuffle else "In order"),
-            "Loop slideshow": "< %s >" % ("On" if self.loop else "Off"),
-            "Captions": "< %s >" % ("On" if self.captions else "Off"),
-            "HDMI screen": "< %s >" % ("Off" if not self.hdmi_on else "On" if self.hdmi.active or not self._hdmi_failed else "On: none"),
-            "Kept size": "< %d px >" % keep.size,
-            "Sort": "< %s >" % dict(SORTS)[self.sort],
-            "Clear kept": "%d kept" % keep.count(),
+            "Source": self._place,
+            "Layout": LAYOUTS[self.layout_no][0],
+            "Slide timer": "%d s" % self.seconds,
+            "Slide order": "Shuffle" if self.shuffle else "In order",
+            "Loop slideshow": "On" if self.loop else "Off",
+            "Captions": "On" if self.captions else "Off",
+            "HDMI screen": "Off" if not (self.hdmi_want or self.hdmi_on) else "Not fitted" if not self.hdmi_on else "On" if self.hdmi.active or not self._hdmi_failed else "Not found",
+            "Round mask": "On" if hdmi.round_mask() else "Off",
+            "Kept size": "%d px" % keep.size,
+            "Sort": dict(SORTS)[self.sort],
+            "Colours": look.NAMES[look.which()],
+            "Delete kept": str(keep.count()),
         }
-        shown = 4
-        first = max(0, min(self._row - 1, len(self.ROWS) - shown))
-        for k in range(shown):
-            i = first + k
-            y = -50 + k * 36
-            if i == self._row:
-                ctx.rgb(1, 1, 1)
-                ctx.line_width = 2
-                ctx.rectangle(-85, y - 16, 170, 34).stroke()
-            self._text(ctx, self.ROWS[i], 0, y - 5, 11, rgb=(0.7, 0.7, 0.7))
-            self._text(ctx, vals[self.ROWS[i]], 0, y + 9, 14)
-        if first > 0:
-            self._text(ctx, "^", 60, -76, 12)
-        if first + shown < len(self.ROWS):
-            self._text(ctx, "v", 60, 84, 12)
-        self._text(ctx, {"Source": "OK choose", "Clear kept": "OK clear"}.get(self.ROWS[self._row], "L/R change"), 0, 100, 11)
+        self._list(ctx, ["%s: %s" % (r, vals[r]) for r in self.ROWS], self._row)
+        look.hint(ctx, self.inputs.hint(C={"Source": "choose", "Delete kept": "delete"}.get(self.ROWS[self._row], "change"),
+                                        F="back"))
 
     def _measure(self, path):
         """Work out how to show a picture before decoding it: where it goes,
@@ -869,6 +1016,14 @@ class GalleryApp(app.App):
         if size is None:
             self._note = ("Can't read", path.rsplit("/", 1)[-1])
             return
+        # The badge unpacks a picture (3 bytes a pixel, a PNG up to 4), then copies it. With room for
+        # the first but not for the copy the whole badge crashes, as its drawing code doesn't check.
+        pixels = size[0] * size[1]
+        deep = 4 if path.lower().endswith((".png", ".gif")) else 3
+        if MAX_PIXELS and pixels > MAX_PIXELS:
+            _, _, w, h = _fit(*size)            # a shrunk JPEG is drawn instead
+            pixels, deep = w * h, 3
+        self._need = 2 * pixels * deep + SPARE
         if self._no_room():
             self._note = ("Not enough memory", "for pictures.", "Restart the badge")
             return
@@ -885,7 +1040,7 @@ class GalleryApp(app.App):
                     self._ram = stage.lookup(small) if self.state == "show" else None
                     return
             elif thumbs.available and not tried and not thumbs.failed(path):
-                self._note = ("Resizing...",)  # _background() does it next frame
+                self._note = RESIZING  # _background() does it next frame
                 self._wait = True
                 return
             self._note = ("Too big", "%d x %d" % size, "limit %d px" % MAX_PIXELS)
@@ -893,43 +1048,62 @@ class GalleryApp(app.App):
         self._rect = _fit(size[0], size[1])
         self._ram = stage.lookup(path) if self.state == "show" else None
 
+    def _forget(self, ctx):
+        """Free the pictures this screen drew before: the badge keeps up to 32 of them until others
+        take their places. So give it 32 of one pixel, in one frame. What this frame has drawn stays."""
+        dot = bytearray(4)
+        try:
+            ctx.save()
+            for i in range(32):
+                dot[0], dot[1], dot[3] = i, 77, 255     # each one different, or it is taken for the same
+                ctx.texture(dot, ctx.RGBA8, 1, 1, 4)
+            ctx.restore()
+        except (AttributeError, TypeError, ValueError):
+            ctx.restore()           # a firmware that does it in another way: there is still the check
+
     def _no_room(self):
-        """True if other apps have left too little memory to unpack a picture."""
+        """True if there is too little memory left to draw the picture that was measured."""
         left = stage.room()
-        if left is None or left >= UNPACK:
+        if left is None or left >= self._need:
             return False
+        stage.stop()        # the slideshow can do without its RAM disk
+        self._ram = None
         gc.collect()        # Python gives back the parts of its heap that this empties
-        return stage.room() < UNPACK
+        return stage.room() < self._need
 
     def _draw_info(self, ctx, path):
         """The badge's own screen while the TV shows the picture."""
-        self._text(ctx, "HDMI", 0, -92, 12, rgb=(0.4, 0.9, 1))
-        name = path.rsplit("/", 1)[-1]
-        self._text(ctx, name[:20], 0, -40, 15)
-        if len(name) > 20:
-            self._text(ctx, name[20:40], 0, -22, 15)
+        look.title(ctx, "On HDMI")
+        look.text(ctx, path.rsplit("/", 1)[-1], -52, tail=4)
         if self._caption:
-            self._text(ctx, self._caption[1], 0, 0, 12, rgb=(0.7, 0.7, 0.7))
-        n = len(self.files)
-        self._text(ctx, "%d / %d" % (self.entries.index(path) - self._first + 1, n), 0, 30, 18)
+            look.text(ctx, self._caption[1], -28, "MUTED")
+        look.text(ctx, "%d of %d" % (self.entries.index(path) - self._first + 1, len(self.files)), 6, size=look.BIG)
         if self.state == "show":
             frac = min(1.0, self._since / (self.seconds * 1000.0))
-            ctx.rgb(0.4, 0.9, 1)
+            ctx.rgb(*look.colour("TEXT" if look.which() == 1 else "ACCENT"))
             ctx.line_width = 4
             ctx.begin_path()
-            ctx.arc(0, 0, 105, -pi / 2, -pi / 2 + 2 * pi * frac, 0)
+            ctx.arc(0, 0, 117, -pi / 2, -pi / 2 + 2 * pi * frac, 0)     # outside the text
             ctx.stroke()
-            self._text(ctx, "paused" if self._paused else "%d s" % self.seconds, 0, 62, 13)
+            look.text(ctx, "Paused" if self._paused else "%d s each" % self.seconds, 40)
+            look.hint(ctx, self.inputs.hint(C="play" if self._paused else "pause", F="stop"))
         else:
-            self._text(ctx, "L/R browse  OK keep", 0, 70, 11)
-        if self._kept and self.state == "view":
-            self._text(ctx, "kept", 0, 90, 11, rgb=(1, 0.9, 0.3))
+            if self._kept:
+                look.text(ctx, "Kept on the badge", 40)
+            look.hint(ctx, self.inputs.hint(C="remove" if self._kept else "keep", F="back"))
 
     def _draw_view(self, ctx):
         path = self.entries[self.sel]
-        if path != self._shown:
+        if path != self._shown or (self._note == RESIZING and not self._wait and self._hdmi_path != path):
+            # (the second: it went to the monitor in full colour, so was never shrunk, and now it is wanted here)
+            self._forget(ctx)
+            self._wait = False
             self._measure(path)
-        if self.hdmi.active and self._rect and self._hdmi_path is not None:
+        if self._wait and path not in self._prepared:
+            pass                        # "Resizing...": not seen yet
+        elif self._hdmi_path == path or not self.hdmi_on or self._hdmi_failed or not (self._rect or self._full(path)):
+            self._seen = path           # on the monitor already, or here: this frame draws it, or says why not
+        if self.hdmi.active and (self._hdmi_path == path or self._rect and self._hdmi_path is not None):
             self._draw_info(ctx, path)
             return
         if self._rect:

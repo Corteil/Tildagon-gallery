@@ -4,6 +4,7 @@
 set -eo pipefail     # a failed test isn't hidden by the tail after it
 cd "$(dirname "$0")/.."
 python3 tests/test_prepare.py | tail -1
+python3 tests/render_menus.py | tail -1
 for mode in 2024 2026; do
     for kb in 0 1; do
         MODE=$mode KB=$kb python3 tests/test_gallery.py | tail -1

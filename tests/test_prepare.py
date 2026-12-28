@@ -81,6 +81,35 @@ r = run(src)
 assert r.returncode != 0
 print("rerun/force/png/refuse ok")
 
+# ---- --hdmi: full-colour copies for the monitor ----
+try:
+    import numpy
+except ImportError:
+    numpy = None
+    print("no numpy: --hdmi not tested")
+if numpy:
+    dst4 = os.path.join(tmp, "sd4"); src4 = os.path.join(tmp, "src4"); os.mkdir(src4)
+    for n in ("big.jpg", "alpha.png"):
+        import shutil; shutil.copy(os.path.join(src, n), src4)
+    open(os.path.join(src4, "broken.jpg"), "wb").write(b"not a picture")
+    r = run("--hdmi", src4, dst4)
+    assert r.returncode == 1 and "For the monitor: 2 made, 0 already done, 0 failed" in r.stdout, r.stdout + r.stderr
+    assert sorted(os.listdir(os.path.join(dst4, ".hdmi"))) == ["alpha.jpg.tdp", "big.jpg.tdp"]
+    d = open(os.path.join(dst4, ".hdmi", "big.jpg.tdp"), "rb").read()
+    assert d[:4] == b"TDP1" and len(d) == 153844
+    # big.jpg is 3 x 4 once turned: black sides, blue at the top and red at the bottom
+    first = lambda row, col: struct.unpack_from("<H", d, 4 + row * 1282 + 2 + col * 8)[0]
+    assert first(60, 2) == 0 and first(10, 80) & 31 > 25 and first(110, 80) >> 11 > 20, [hex(first(*x)) for x in ((60, 2), (10, 80), (110, 80))]
+    r = run("--hdmi", src4, dst4)
+    assert "For the monitor: 0 made, 2 already done" in r.stdout, r.stdout
+    # one folder: the pictures on the card stay as they are
+    had = {f: open(os.path.join(dst4, f), "rb").read() for f in os.listdir(dst4) if f.endswith(".jpg")}
+    os.remove(os.path.join(dst4, ".hdmi", "big.jpg.tdp"))
+    r = run("--hdmi", dst4)
+    assert r.returncode == 0 and "1 made, 1 already done" in r.stdout, r.stdout + r.stderr
+    assert had == {f: open(os.path.join(dst4, f), "rb").read() for f in os.listdir(dst4) if f.endswith(".jpg")}
+    print("hdmi ok")
+
 # ---- test ladder ----
 dst3 = os.path.join(tmp, "ladder")
 r = run("--test-ladder", dst3)
@@ -167,7 +196,8 @@ import gallery.scanner as scanner
 
 
 class Ctx:
-    CENTER, MIDDLE = 1, 2
+    CENTER, MIDDLE, LEFT = 1, 2, 3
+    def text_width(self, s): return 9 * len(s)
     def __init__(self): self.images, self.texts = [], []
     def __getattr__(self, name):
         def f(*a):

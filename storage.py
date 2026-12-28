@@ -4,6 +4,7 @@ hexpansion and an SD card in SPI mode can't be used together, so the flash copy 
 what lets the gallery run with HDMI.
 
     choices()            [(label, folder), ...]
+    title(folder)        what to call the place it is in: "PHOTOS (6_1)", "Card 6_1", "Badge"
     current()            the folder to open: the saved choice, else a sensible default
     save(folder=..., seconds=...)   remember a choice in flash
 """
@@ -40,9 +41,22 @@ def sd_mounts():
     return out
 
 
+def title(folder):
+    """Reads the card's name from the card: not for every frame."""
+    if folder == KEPT:
+        return "Badge"
+    mount = "/" + folder.strip("/").split("/")[0]
+    try:
+        from .sdcards import Card
+        return Card(mount).title
+    except Exception as e:      # the name is only a nicety
+        print("gallery: no card name:", repr(e))
+        return mount[1:]
+
+
 def choices():
-    out = [("SD " + m[1:], m + "/" + PICTURES) for m in sd_mounts()]
-    out.append(("Flash (kept)", KEPT))
+    out = [(title(m), m + "/" + PICTURES) for m in sd_mounts()]
+    out.append(("Badge (kept)", KEPT))
     return out
 
 

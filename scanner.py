@@ -59,6 +59,13 @@ def thumb_path(path):
     return "%s/.thumbs/%s.png" % (d, name)
 
 
+def hdmi_path(path):
+    """Where a picture's full-colour copy for the HDMI hexpansion's monitor is: in a hidden
+    .hdmi folder next to it (pic.jpg -> .hdmi/pic.jpg.tdp). tools/prepare.py --hdmi makes them."""
+    d, _, name = path.rpartition("/")
+    return "%s/.hdmi/%s.tdp" % (d, name)
+
+
 def exists(path):
     try:
         os.stat(path)
