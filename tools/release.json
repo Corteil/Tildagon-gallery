@@ -1,0 +1,26 @@
+{
+    "name": "Gallery",
+    "folder": "gallery",
+    "compile": [
+        "app.py",
+        "hdmi.py",
+        "imginfo.py",
+        "imgtool.py",
+        "inputs.py",
+        "keep.py",
+        "layouts.py",
+        "scanner.py",
+        "stage.py",
+        "storage.py",
+        "thumbs.py",
+        "touch_scroll.py"
+    ],
+    "copy": [
+        "__init__.py",
+        "_imgtool.mpy",
+        "metadata.json",
+        "tildagon.toml",
+        "LICENSE",
+        "NOTICE"
+    ]
+}

@@ -1,6 +1,6 @@
 """Where pictures come from: each mounted SD card plus the badge's own flash
 (where up to MAX_KEEP resized pictures are kept, see keep.py). The HDMI
-hexpansion and an SD hexpansion can't be fitted together, so the flash copy is
+hexpansion and an SD card in SPI mode can't be used together, so the flash copy is
 what lets the gallery run with HDMI.
 
     choices()            [(label, folder), ...]

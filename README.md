@@ -64,8 +64,8 @@ Holding a direction repeats it.
 
 ### Keeping pictures in flash
 
-The HDMI hexpansion and an SD hexpansion can't both be fitted, so to use the
-gallery with HDMI the pictures have to be in the badge itself. In the viewer,
+The HDMI hexpansion can't be used with an SD card in SPI mode, as both need the badge's second
+SPI bus. A card in SD 1-bit mode is all right. With SPI, the pictures have to be in the badge itself. In the viewer,
 CONFIRM keeps a resized copy (240 px, or 480 or 720 from Settings: the bigger ones are for the HDMI display, the badge's own screen only shows 240) in the badge's flash, in
 `/gallery/kept`; CONFIRM again takes it out. At most **10** are kept: keeping an
 11th drops the oldest. Pick **Flash (kept)** under Settings > Source to browse them (it opens

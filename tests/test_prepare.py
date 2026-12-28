@@ -190,13 +190,12 @@ Image.new("RGB", (1024, 1024)).save(os.path.join(pics, "c_huge.png"))
 open(os.path.join(pics, "d_broken.jpg"), "wb").write(b"junk")
 gapp.storage.current = lambda: pics
 gapp.MAX_PIXELS = 512 * 512
-O = len(gapp.SPECIAL)   # the special tiles come first
 a = gapp.GalleryApp()
 assert len(a.files) == 4
 
 
 def view(i):
-    a.sel = i + O; a.state = "view"
+    a.sel = i; a.state = "view"
     c = Ctx(); a.draw(c)
     return c
 
@@ -222,7 +221,7 @@ gapp.imginfo.size = orig
 prepared = os.path.join(tmp, "prepared")
 r = run(pics, prepared, "--max", "480")
 gapp.storage.current = lambda: prepared
-a2 = gapp.GalleryApp()
+a2 = gapp.GalleryApp(); a2.state = "browse"
 c = Ctx(); a2.draw(c)
 assert len(c.images) == len(a2.files) and all("/.thumbs/" in i[0] and i[0].endswith(".png") for i in c.images), c.images
 assert not [t for t in c.texts if len(t) == 1]

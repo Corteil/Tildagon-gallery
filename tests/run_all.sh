@@ -1,7 +1,7 @@
-#!/bin/sh
+#!/bin/bash
 # All the PC tests. Needs Pillow; the C tests also need a C compiler and the
 # libraries from natmod/fetch_libs.sh. Run from anywhere.
-set -e
+set -eo pipefail     # a failed test isn't hidden by the tail after it
 cd "$(dirname "$0")/.."
 python3 tests/test_prepare.py | tail -1
 for mode in 2024 2026; do

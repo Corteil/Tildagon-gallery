@@ -1,6 +1,6 @@
 """Pictures kept in the badge's flash: at most MAX_KEEP resized copies, so the
 gallery still has something to show with no SD card (the HDMI hexpansion and an
-SD hexpansion can't both be fitted). The oldest is dropped when it is full.
+SD card in SPI mode can't be used together). The oldest is dropped when it is full.
 
     keep.add(path)      -> "kept" / "replaced" / "already" / "failed"
     keep.remove(path)
