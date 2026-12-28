@@ -52,7 +52,9 @@ on. The picture you open in the viewer or slideshow then goes to the TV at 240 x
 file name, position and slideshow timer. Leaving the viewer or slideshow, leaving the app, or switching it off, hands
 the port back to the normal mirror. Switching the option on starts the badge
 mirroring to the HDMI hexpansion by itself (it finds it by its EEPROM id), so the HDMI Manager
-app isn't needed. Without HDMI fitted you get a "No HDMI hexpansion found" toast and nothing else changes.
+app isn't needed. Without one fitted you get a "No HDMI hexpansion found" message, the setting says Not fitted, and
+pictures stay on the badge. Plug one in or take it out at any time: Gallery notices within a second and
+moves the picture to the monitor, or back to the badge.
 
 **Full colour on the monitor, 640 x 480.** This needs an HDMI hexpansion firmware with picture mode
 (not released yet), and copies of the pictures made on a computer first:

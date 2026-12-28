@@ -48,10 +48,20 @@ def find_slot():
         return None
 
 
+def fitted():
+    """Is an HDMI hexpansion plugged in now? The badge keeps its list up to date as they come and go.
+    None if this badge firmware can't say."""
+    try:
+        from system.hexpansion.util import get_slots_by_vid_pid
+        return bool(get_slots_by_vid_pid(HDMI_VID, HDMI_PID))
+    except Exception:
+        return None
+
+
 def find_port():
     """The port of the HDMI hexpansion: the one that is mirroring right now, else
     the one the badge found by its EEPROM id, or None."""
-    if display is None:
+    if display is None or fitted() is False:     # (a mirror stays on when its hexpansion is unplugged)
         return None
     for port in range(1, 7):
         try:
@@ -273,6 +283,15 @@ class SecondScreen:
             self._close_full()
         self._close_screen()
         self._attach(self.port)
+
+    def unplugged(self):
+        """The hexpansion has gone: let go of its port, which another one may be put in."""
+        self._can = None
+        if self.full is not None:
+            self._close_full()
+        self._close_screen()
+        for port in range(1, 7):
+            self._detach(port)
 
     @staticmethod
     def _attach(port):

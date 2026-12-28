@@ -22,6 +22,7 @@ TOUCH_STEP = 1.0           # pads of finger travel round the ring per image
 # badge's real limit with `tools/prepare.py --test-ladder`, then raise or
 # lower this. 0 turns the check off.
 MAX_PIXELS = 240 * 240
+PLUG_MS = 500           # how often to look whether the HDMI hexpansion is plugged in
 RESIZING = ("Resizing...",)
 SPARE = 32 * 1024       # besides the picture itself (twice), for its file and the unpacking
 # The tiles of the home carousel: (name, its icon's colour). LEFT/RIGHT move between them, C opens one.
@@ -88,7 +89,9 @@ class GalleryApp(app.App):
         except ValueError:
             self.seconds = 5
         self.hdmi = hdmi.SecondScreen()
-        self.hdmi_on = saved.get("hdmi") == "1"
+        self.hdmi_want = saved.get("hdmi") == "1"   # the setting
+        self.hdmi_on = self.hdmi_want and hdmi.fitted() is not False    # and the hexpansion is there to use
+        self._plug_ms = 0
         if self.hdmi_on:
             self.hdmi.switch_on()   # the TV mirrors the badge from the start, no HDMI Manager needed
         self._hdmi_path = None     # the picture the TV is showing
@@ -216,6 +219,28 @@ class GalleryApp(app.App):
         self._toast_text = text
         self._toast_ms = ms
 
+    def _hdmi_check(self, delta):
+        """Every half second: has the HDMI hexpansion been plugged in or taken out?"""
+        self._plug_ms += delta
+        if self._plug_ms < PLUG_MS:
+            return
+        self._plug_ms = 0
+        there = hdmi.fitted()
+        if there is False and self.hdmi_on:
+            self.hdmi_on = False
+            self.hdmi.unplugged()
+            self._toast("HDMI unplugged")
+        elif there and self.hdmi_want and not self.hdmi_on:
+            self.hdmi_on = True
+            self._toast("HDMI found" if self.hdmi.switch_on() else self.hdmi.error)
+        else:
+            return
+        self._hdmi_path = None
+        self._hdmi_failed = False
+        self._shown = None          # what is up now is drawn again, where it belongs
+        self._prepared = set()
+        self._show_ready = True
+
     # ---- input -------------------------------------------------------
     def update(self, delta):
         if self.inputs.bind():      # unbound on minimise: we are back
@@ -223,6 +248,7 @@ class GalleryApp(app.App):
         self._still += delta
         if self._toast_ms > 0:
             self._toast_ms -= delta
+        self._hdmi_check(delta)
         self._clock(delta)
 
         steps = self.scroller.update(self.inputs.touch_position())
@@ -407,11 +433,12 @@ class GalleryApp(app.App):
                 self.captions = not self.captions
                 storage.save(captions=int(self.captions))
             elif r == "HDMI screen":
-                self.hdmi_on = not self.hdmi_on
-                storage.save(hdmi=int(self.hdmi_on))
+                self.hdmi_want = not self.hdmi_want
+                storage.save(hdmi=int(self.hdmi_want))
+                self.hdmi_on = self.hdmi_want and hdmi.fitted() is not False
                 self._hdmi_failed = False
-                if self.hdmi_on and not self.hdmi.switch_on():
-                    self._toast(self.hdmi.error)
+                if self.hdmi_want and not (self.hdmi_on and self.hdmi.switch_on()):
+                    self._toast(self.hdmi.error if self.hdmi_on else "No HDMI hexpansion found")
                 if not self.hdmi_on:
                     self.hdmi.stop()   # the mirror takes over again
                     self._hdmi_path = None
@@ -959,7 +986,7 @@ class GalleryApp(app.App):
             "Slide order": "Shuffle" if self.shuffle else "In order",
             "Loop slideshow": "On" if self.loop else "Off",
             "Captions": "On" if self.captions else "Off",
-            "HDMI screen": "Off" if not self.hdmi_on else "On" if self.hdmi.active or not self._hdmi_failed else "Not found",
+            "HDMI screen": "Off" if not (self.hdmi_want or self.hdmi_on) else "Not fitted" if not self.hdmi_on else "On" if self.hdmi.active or not self._hdmi_failed else "Not found",
             "Round mask": "On" if hdmi.round_mask() else "Off",
             "Kept size": "%d px" % keep.size,
             "Sort": dict(SORTS)[self.sort],

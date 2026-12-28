@@ -829,10 +829,11 @@ hexp.new = False; hexp.reset(); n_screens = len(FakeScreen.made)
 ho = make([], folder=folder); ho.hdmi_on = True; ho.sel = ho._first + 1; press("confirm", app=ho); run_app(ho)
 assert ho.hdmi.screen and hexp.sent == 0 and len(FakeScreen.made) == n_screens + 1
 press("cancel", app=ho); ho.update(20)
+real_fake = ghdmi.display
 # the official badge firmware has no mirror: full colour still works, without a complaint
 class Plain: pass
 hexp.new = True; hexp.reset(); FakeDisplay.mirror = set(); ghdmi.display = Plain
-hf = make([], folder=folder); hf.hdmi_on = False; hf._toast_text = None; hf.state = "settings"; hf._row = hf.ROWS.index("HDMI screen")
+hf = make([], folder=folder); hf.hdmi_want = hf.hdmi_on = False; hf._toast_text = None; hf.state = "settings"; hf._row = hf.ROWS.index("HDMI screen")
 press("right", app=hf); assert hf.hdmi_on and hf._toast_text is None
 hf.state = "browse"; hf.sel = hf._first + 1; press("confirm", app=hf); run_app(hf); assert hexp.picture() == pic1
 press("right", app=hf); run_app(hf)             # one without a copy can't go there: not left showing the last one
@@ -840,6 +841,34 @@ assert hexp.mode == 0 and not hf.hdmi.active and hf._toast_text
 c = Ctx(); hf.draw(c); assert c.imgs            # it is on the badge's own screen instead
 press("cancel", app=hf); hf.update(20); assert hexp.mode == 0 and Spi.open == 0
 hf.hdmi_on = False
+# the HDMI hexpansion is taken out and put back while it is in use
+plugged = [4]
+sys.modules["system.hexpansion.util"].get_slots_by_vid_pid = lambda v, p: list(plugged)
+ghdmi.display = real_fake; hexp.new = True; hexp.reset(); FakeDisplay.mirror = {4}
+gstorage.save(hdmi=1)
+for n in (0, 2):                                        # in full colour, and on the second screen
+    hu = make([], folder=folder); hu.hdmi_want = hu.hdmi_on = True; hu.shuffle = False; hu.seconds = 2
+    if n == 0: hu.sel = hu._first + 1; press("confirm", app=hu)
+    else: hu.sel = hu._first + 2; hu._start_show()
+    run_app(hu, 12); assert hu.hdmi.active and bool(hu.hdmi.full) == (n == 0)
+    plugged.clear(); run_app(hu, 12)
+    assert not hu.hdmi_on and hu.hdmi_want and not hu.hdmi.active and Spi.open == 0 and not FakeDisplay.mirror   # the port is free
+    assert hu._toast_text == "HDMI unplugged"
+    hu._shown = None; c = Ctx(); hu.draw(c); assert c.imgs                       # on the badge's own screen
+    if n: at = hu.sel; run_app(hu, 60); assert hu.sel != at                      # the slideshow goes on
+    hexp.reset(); plugged.append(4); run_app(hu, 16)
+    assert hu.hdmi_on and hu.hdmi.active and hu._toast_text == "HDMI found"
+    press("cancel", app=hu); hu.update(20)
+# none there when the app opens, with the setting on: a mirror left on doesn't count
+plugged.clear(); FakeDisplay.mirror = {4}; hv2 = make([], folder=folder)
+assert hv2.hdmi_want and not hv2.hdmi_on and ghdmi.find_port() is None
+hv2.sel = hv2._first; press("confirm", app=hv2); run_app(hv2, 12); assert not hv2.hdmi.active
+press("cancel", app=hv2)
+# the setting can still be switched, and says why it does nothing
+hv2.state = "settings"; hv2._row = hv2.ROWS.index("HDMI screen")
+press("right", app=hv2); assert not hv2.hdmi_want and gstorage.load()["hdmi"] == "0"
+press("right", app=hv2); assert hv2.hdmi_want and not hv2.hdmi_on and "No HDMI" in hv2._toast_text and gstorage.load()["hdmi"] == "1"
+gstorage.save(hdmi=0); FakeDisplay.mirror = set()
 for m in ("machine", "system.hexpansion.config"): sys.modules.pop(m)
 print(tag, "full colour ok")
 sys.modules.pop("system.hexpansion.util"); sys.modules.pop("system.hexpansion")

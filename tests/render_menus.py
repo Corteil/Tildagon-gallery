@@ -93,6 +93,7 @@ for i, r in enumerate(a.ROWS):
     a._row = i; shoot(a, "Settings " + r)
 a.hdmi_on = a._hdmi_failed = True; a._row = a.ROWS.index("HDMI screen"); shoot(a, "Settings HDMI not found")
 a.hdmi_on = a._hdmi_failed = False
+a.hdmi_want = True; shoot(a, "Settings HDMI not fitted"); a.hdmi_want = False
 a._toast("No HDMI hexpansion found"); shoot(a, "Message"); a._toast_ms = 0
 a._opts = [("HOLIDAY-PIX (6_1)", a.folder, "31 pictures"), ("Card 6_2", "/sdcard_6_2/Pictures", "1 picture"), ("SD card", "/sdcard/Pictures", "0 pictures"), ("Badge (kept)", storage.KEPT, "3 of 10 kept")]
 a.state = "storage"
