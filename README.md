@@ -88,7 +88,7 @@ by itself when there is no card).
 
 ### Slideshow
 
-Each picture is resized if need be, and the next few are copied into a RAM disk
+Each picture is resized if need be. With HDMI screen off, the next few are copied into a RAM disk
 in PSRAM so the card isn't read between slides. It moves on when the timer is
 up and the next picture is ready. If the firmware can't mount the RAM disk, or
 drawing from it fails, it quietly reads from the card instead (`ctx.image()`

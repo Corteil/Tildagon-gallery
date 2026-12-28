@@ -22,7 +22,8 @@ TOUCH_STEP = 1.0           # pads of finger travel round the ring per image
 # badge's real limit with `tools/prepare.py --test-ladder`, then raise or
 # lower this. 0 turns the check off.
 MAX_PIXELS = 240 * 240
-UNPACK = 200 * 1024     # bytes in one piece without which a picture can't be unpacked: it would be black
+RESIZING = ("Resizing...",)
+SPARE = 32 * 1024       # besides the picture itself (twice), for its file and the unpacking
 # The tiles of the home carousel: (name, its icon's colour). LEFT/RIGHT move between them, C opens one.
 HOME = (("Pictures", (0.7, 0.55, 1)), ("Slideshow", (0.3, 0.8, 0.5)),
         ("Search", (0.35, 0.65, 1)), ("Settings", (0.7, 0.7, 0.78)))
@@ -120,6 +121,7 @@ class GalleryApp(app.App):
         self._tile = 0         # home carousel: selected tile
         self._shown = None     # picture the viewer has measured
         self._rect = None      # where to draw it
+        self._need = 0         # memory it takes to draw it
         self._note = None      # lines to show instead, if it can't be drawn
         self._wait = False     # too big: a shrunk copy is being made
         self._small = None     # (picture, its shrunk copy or None), once tried
@@ -145,6 +147,8 @@ class GalleryApp(app.App):
             except Exception:
                 pass
         self._since = 0        # slideshow clock, ms
+        self._seen = None      # the last picture to appear, on the monitor if that is in use, else here
+        self._timed = None     # the picture the slideshow clock is running for
         self._paused = False
         self._prepared = set() # slideshow pictures made ready
         self._show_ready = True  # (with HDMI on) the first ones are ready, so the TV may be taken over
@@ -475,7 +479,10 @@ class GalleryApp(app.App):
         if self.sel < self._first:   # an album is selected
             self.sel = self._first
         dbg("slideshow: start, stage.start")
-        stage.start()
+        # Not with the monitor: Python takes 512 KB for the RAM disk, the second screen needs that
+        # memory, and drawing from the card is as quick (measured: 0.2 s either way).
+        if not self.hdmi_on:
+            stage.start()
         dbg("slideshow: staged disk ready")
         self._order = list(range(self._first, len(self.entries)))
         if self.shuffle:   # the one on screen first, then the rest in a random order
@@ -487,6 +494,7 @@ class GalleryApp(app.App):
         self._prepared = set()
         self._views = {}
         self._since = 0
+        self._seen = self._timed = None
         self._paused = False
         self._shown = None
         self._show_ready = not (self.hdmi_on and PREPARE_FIRST)   # (see PREPARE_FIRST)
@@ -508,6 +516,12 @@ class GalleryApp(app.App):
     def _clock(self, delta):
         """Slideshow timer: move on when the time is up and the next picture is ready."""
         if self.state != "show" or self._paused or not self.files:
+            return
+        path = self.entries[self.sel]
+        if self._timed != path:         # its time starts when it can be seen, however long it took to load
+            if self._seen == path:
+                self._timed = path
+                self._since = 0         # (this delta is the loading)
             return
         self._since += delta
         if self._since >= self.seconds * 1000:
@@ -587,7 +601,7 @@ class GalleryApp(app.App):
             self._lap = "%s: full colour %d ms" % (path.rsplit("/", 1)[-1], ticks_diff(ticks_ms(), t0))
             self.inputs.flush()
             if shown:
-                self._hdmi_path = path
+                self._hdmi_path = self._seen = path
                 self._wait = False      # the badge's own screen won't need a shrunk copy
                 return True
             self._prepared = set()      # the slideshow needs the ordinary way after all
@@ -608,6 +622,13 @@ class GalleryApp(app.App):
             self.hdmi.refresh()      # the draw below is slow: start its silence from now
             t0 = ticks_ms()
             c = self.hdmi.ctx()
+            self._forget(c)
+            if self._no_room():     # the second screen takes some as well
+                self.hdmi.stop()
+                self._hdmi_path = None
+                self._hdmi_failed = True
+                self._toast("Not enough memory for HDMI")
+                return False
             c.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
             try:
                 c.image(self._ram or self._draw_path, *self._rect)
@@ -622,7 +643,7 @@ class GalleryApp(app.App):
             t1 = ticks_ms()
             self.hdmi.show(c)
             self._lap = "%s: draw %d ms, send %d ms" % (path.rsplit("/", 1)[-1], ticks_diff(t1, t0), ticks_diff(ticks_ms(), t1))
-            self._hdmi_path = path
+            self._hdmi_path = self._seen = path
         except Exception as e:
             print("gallery: HDMI draw failed", repr(e))
             self.hdmi.stop()
@@ -664,6 +685,8 @@ class GalleryApp(app.App):
                     view = thumbs.shrunk(p) or p      # (slow, but only the first time for each picture)
                     self.inputs.flush()
                 self._views[p] = view
+                if self._wait and p == self._shown:
+                    self._shown = None      # it said "Resizing...": measure again, now with the small copy
                 dbg("prepare", view.rsplit("/", 1)[-1])
                 if not stage.begin(view) or stage.step(COPY_MS):
                     self._prepared.add(p)
@@ -966,6 +989,14 @@ class GalleryApp(app.App):
         if size is None:
             self._note = ("Can't read", path.rsplit("/", 1)[-1])
             return
+        # The badge unpacks a picture (3 bytes a pixel, a PNG up to 4), then copies it. With room for
+        # the first but not for the copy the whole badge crashes, as its drawing code doesn't check.
+        pixels = size[0] * size[1]
+        deep = 4 if path.lower().endswith((".png", ".gif")) else 3
+        if MAX_PIXELS and pixels > MAX_PIXELS:
+            _, _, w, h = _fit(*size)            # a shrunk JPEG is drawn instead
+            pixels, deep = w * h, 3
+        self._need = 2 * pixels * deep + SPARE
         if self._no_room():
             self._note = ("Not enough memory", "for pictures.", "Restart the badge")
             return
@@ -982,7 +1013,7 @@ class GalleryApp(app.App):
                     self._ram = stage.lookup(small) if self.state == "show" else None
                     return
             elif thumbs.available and not tried and not thumbs.failed(path):
-                self._note = ("Resizing...",)  # _background() does it next frame
+                self._note = RESIZING  # _background() does it next frame
                 self._wait = True
                 return
             self._note = ("Too big", "%d x %d" % size, "limit %d px" % MAX_PIXELS)
@@ -990,13 +1021,28 @@ class GalleryApp(app.App):
         self._rect = _fit(size[0], size[1])
         self._ram = stage.lookup(path) if self.state == "show" else None
 
+    def _forget(self, ctx):
+        """Free the pictures this screen drew before: the badge keeps up to 32 of them until others
+        take their places. So give it 32 of one pixel, in one frame. What this frame has drawn stays."""
+        dot = bytearray(4)
+        try:
+            ctx.save()
+            for i in range(32):
+                dot[0], dot[1], dot[3] = i, 77, 255     # each one different, or it is taken for the same
+                ctx.texture(dot, ctx.RGBA8, 1, 1, 4)
+            ctx.restore()
+        except (AttributeError, TypeError, ValueError):
+            ctx.restore()           # a firmware that does it in another way: there is still the check
+
     def _no_room(self):
-        """True if other apps have left too little memory to unpack a picture."""
+        """True if there is too little memory left to draw the picture that was measured."""
         left = stage.room()
-        if left is None or left >= UNPACK:
+        if left is None or left >= self._need:
             return False
+        stage.stop()        # the slideshow can do without its RAM disk
+        self._ram = None
         gc.collect()        # Python gives back the parts of its heap that this empties
-        return stage.room() < UNPACK
+        return stage.room() < self._need
 
     def _draw_info(self, ctx, path):
         """The badge's own screen while the TV shows the picture."""
@@ -1021,8 +1067,15 @@ class GalleryApp(app.App):
 
     def _draw_view(self, ctx):
         path = self.entries[self.sel]
-        if path != self._shown:
+        if path != self._shown or (self._note == RESIZING and not self._wait and self._hdmi_path != path):
+            # (the second: it went to the monitor in full colour, so was never shrunk, and now it is wanted here)
+            self._forget(ctx)
+            self._wait = False
             self._measure(path)
+        if self._wait and path not in self._prepared:
+            pass                        # "Resizing...": not seen yet
+        elif self._hdmi_path == path or not self.hdmi_on or self._hdmi_failed or not (self._rect or self._full(path)):
+            self._seen = path           # on the monitor already, or here: this frame draws it, or says why not
         if self.hdmi.active and (self._hdmi_path == path or self._rect and self._hdmi_path is not None):
             self._draw_info(ctx, path)
             return
