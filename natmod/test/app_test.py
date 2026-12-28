@@ -55,7 +55,8 @@ import gallery.scanner as scanner
 
 
 class Ctx:
-    CENTER, MIDDLE = 1, 2
+    CENTER, MIDDLE, LEFT = 1, 2, 3
+    def text_width(self, s): return 9 * len(s)
     def __init__(self): self.images, self.texts = [], []
     def __getattr__(self, name):
         def f(*a):

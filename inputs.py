@@ -20,12 +20,13 @@ except ImportError:
 PADS = 12  # touch pads in the 2026 ring, TOUCH01..TOUCH12, clockwise
 KEYS = ("UP", "DOWN", "LEFT", "RIGHT", "CONFIRM", "CANCEL")
 ARROWS = ("UP", "DOWN", "LEFT", "RIGHT")  # these repeat while held
-HOLD_MS = 400    # held this long before repeating starts
-REPEAT_MS = 70   # then one repeat per this many ms
+HOLD_MS = 500    # held this long before repeating starts
+REPEAT_MS = 200  # then one repeat per this many ms: the same as in the other apps
 QUEUE_MAX = 8        # presses kept between two frames
 MAX_FRAME_MS = 100   # a frame counts for at most this long towards a hold, so a slow frame can't fake one
 # USB keyboard keys beyond arrows/Enter/Escape (those arrive as the six keys)
 KEYBOARD_EXTRA = (("SPACE", "NEXT"), ("BACKSPACE", "PREV"))
+ON_KEYBOARD = {"C": "Enter", "F": "Esc", "B": "Right", "E": "Left"}
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
 
@@ -53,6 +54,8 @@ class Inputs:
                         "a".."z"              a letter typed on a USB keyboard
                       The 2026 joystick maps onto KEYS (SELECT is CONFIRM) and
                       a press seen twice only counts once.
+    hint(C="save")    what the buttons do: "C: save  F: back", or "Enter: save  Esc: back"
+                      if the last press was on a keyboard
     touch_position()  finger position on the 2026 touch ring as 0..12 (pad
                       numbers, clockwise), or None when untouched or when
                       the badge has no touch pads.
@@ -65,9 +68,16 @@ class Inputs:
         self._queue = []
         self._held = {}
         self._bound = False
+        self.keyboard = False      # was the last press on a keyboard?
         self.bind()
 
+    def hint(self, **does):
+        """hint(C="save", F="back"): C first, F last."""
+        order = sorted(does, key=lambda k: (k == "F", k != "C", k))
+        return "  ".join("%s: %s" % (ON_KEYBOARD[k] if self.keyboard else k, does[k]) for k in order)
+
     def bind(self):
+        """True if it wasn't already: the app has just come to the front."""
         # The six standard keys are read from Buttons each frame, and also queued from
         # their ButtonDownEvents: a frame can be slower than a tap (HDMI sends block for
         # 100 ms), and a tap that starts and ends between two polls would be missed.
@@ -76,6 +86,8 @@ class Inputs:
             eventbus.on(ButtonDownEvent, self._down, self._owner)
             eventbus.on(ButtonUpEvent, self._up, self._owner)
             self._bound = True
+            return True
+        return False
 
     def unbind(self):
         if self._bound:
@@ -85,6 +97,9 @@ class Inputs:
         self._touched.clear()
 
     def _down(self, event):
+        find = getattr(event.button, "find_parent_in_group", None)
+        if find:
+            self.keyboard = find("Keyboard") is not None
         for name in KEYS:
             if _has(BUTTON_TYPES[name], event.button) and len(self._queue) < QUEUE_MAX:
                 self._queue.append(name)

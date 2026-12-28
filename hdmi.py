@@ -11,7 +11,10 @@ ctx, and that goes to the TV while the badge's screen shows something else.
     s.show(ctx)         # send the frame
     s.stop()            # give the port back to the mirror
 
-The hexpansion does NOT hold a still: its firmware (testcard/src/main.c,
+With picture mode in the hexpansion's firmware, s.photo("x.tdp") instead shows a full-colour
+640 x 480 picture (photo.py), which the hexpansion does hold.
+
+For the second screen the hexpansion does NOT hold a still: its firmware (testcard/src/main.c,
 IDLE_AFTER_MS) shows "no signal" static when no row has arrived for 500 ms. So
 keepalive(delta) must be called every frame; it resends the same frame (just a
 retransmit of the screen's buffer, no drawing; get_ctx() and end_frame() are
@@ -21,6 +24,10 @@ try:
     import display
 except ImportError:  # not on a badge
     display = None
+try:
+    import settings
+except ImportError:
+    settings = None
 
 SIZE = 240
 DRIVER = {"header": b"TDHD", "baudrate": 10_000_000}  # what the mirror uses too
@@ -62,6 +69,37 @@ def mirroring(port):
         return False
 
 
+MASK_KEY = "hdmi_round_mask"     # HDMI Manager's setting: the two apps always agree
+_mask = None                     # when there are no badge settings to keep it in
+
+
+def round_mask():
+    """Does the monitor hide the corners of a 240 x 240 picture, to look like the badge's round screen?"""
+    on = settings.get(MASK_KEY) if settings else _mask
+    return on is None or bool(on)
+
+
+def set_round_mask(on):
+    global _mask
+    _mask = on
+    if settings:
+        settings.set(MASK_KEY, on)
+        settings.save()
+    send_mask()
+
+
+def send_mask():
+    """Tell the hexpansion, which goes back to round whenever it restarts. Older firmware ignores it."""
+    port = find_slot()
+    if port is None:
+        return
+    try:
+        from machine import I2C
+        I2C(port).writeto_mem(0x50, 0x21, b"\x01" if round_mask() else b"\x00", addrsize=16)
+    except Exception as e:
+        print("gallery: round mask:", repr(e))
+
+
 class SecondScreen:
     def __init__(self):
         self.port = None
@@ -69,17 +107,83 @@ class SecondScreen:
         self.error = None
         self._ctx = None       # the last frame sent
         self._quiet = 0        # ms since a frame was last sent
+        self.full = None       # the open photo.Photo, while the monitor shows full-colour pictures
+        self._can = None       # whether the hexpansion can do that (None: not asked yet)
 
     @property
     def active(self):
-        return self.screen is not None
+        return self.screen is not None or self.full is not None
+
+    def can_photo(self):
+        """True if the HDMI hexpansion there now can show full-colour pictures. Asked once, until stop()."""
+        if self._can is None:
+            self._can = False
+            port = find_slot()
+            if port is not None:
+                try:
+                    from .photo import Photo
+                    Photo(port)
+                    self._can = True
+                except Exception as e:      # older firmware, or no answer
+                    print("gallery: no full-colour pictures:", repr(e))
+        return self._can
+
+    def photo(self, path):
+        """Show a full-colour picture (.tdp). False if that didn't work; then the second screen
+        is still there to try."""
+        if not self.can_photo():
+            return False
+        try:
+            if self.full is None:
+                from .photo import Photo
+                full = Photo(find_slot())
+                self._close_screen()
+                self._detach(full.port)
+                self.port, self.full = full.port, full
+                full.open()
+            self.full.show(path)
+            return True
+        except Exception as e:
+            print("gallery: full-colour picture failed:", path, repr(e))
+            self._can = False               # not again until the monitor has been given back
+            if self.full is not None:
+                self._close_full()
+                self._attach(self.port)
+            return False
+
+    def _close_full(self):
+        full, self.full = self.full, None
+        try:
+            full.close()
+        except Exception as e:
+            print("gallery: picture mode close failed:", repr(e))
+
+    def _close_screen(self):
+        if self.screen is None:
+            return
+        try:
+            self.screen.deinit()
+        except Exception as e:
+            print("gallery: second screen deinit failed:", repr(e))
+        self.screen = None
+        self._ctx = None
+
+    @staticmethod
+    def _detach(port):
+        try:
+            if mirroring(port):
+                display.detach_mirror(port)
+        except Exception as e:
+            print("gallery: mirror detach failed:", repr(e))
 
     def switch_on(self):
         """Start the badge mirroring to the HDMI hexpansion if it is not already,
-        like the HDMI Manager app does. True if the hexpansion is there and mirroring."""
+        like the HDMI Manager app does. True if the hexpansion is there and mirroring, or can
+        show full-colour pictures, which needs nothing special in the badge."""
+        self._can = None
         if display is None or not hasattr(display, "attach_mirror"):
             self.error = "Needs the HDMI firmware"
-            return False
+            return self.can_photo()
         port = find_port()
         if port is None:
             self.error = "No HDMI hexpansion found"
@@ -91,6 +195,7 @@ class SecondScreen:
                 self.error = "HDMI: " + type(e).__name__
                 print("gallery: mirror attach failed:", repr(e))
                 return False
+        send_mask()
         return True
 
     def start(self):
@@ -104,12 +209,15 @@ class SecondScreen:
         if port is None:
             self.error = "No HDMI hexpansion found"
             return False
+        if self.full is not None:
+            self._close_full()
         try:
             if mirroring(port):
                 display.detach_mirror(port)
             self.screen = display.Screen(port=port, width=SIZE, height=SIZE,
                                          baudrate=DRIVER["baudrate"], driver=DRIVER)
             self.port = port
+            send_mask()
         except Exception as e:
             self.screen = None
             self.error = "HDMI: " + type(e).__name__
@@ -158,18 +266,18 @@ class SecondScreen:
 
     def stop(self):
         """Give the port back to the mirror. Safe to call when not started."""
-        if self.screen is None:
+        self._can = None
+        if not self.active:
             return
-        try:
-            self.screen.deinit()
-        except Exception as e:
-            print("gallery: second screen deinit failed:", repr(e))
-        self.screen = None
-        self._ctx = None
+        if self.full is not None:
+            self._close_full()
+        self._close_screen()
         self._attach(self.port)
 
     @staticmethod
     def _attach(port):
+        if not hasattr(display, "attach_mirror"):
+            return                  # a badge firmware without the mirror
         try:
             display.attach_mirror(port=port, baudrate=DRIVER["baudrate"], driver=DRIVER)
         except Exception as e:

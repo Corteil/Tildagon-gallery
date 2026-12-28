@@ -171,11 +171,11 @@ assert a.state == "browse" and not a.minimised
 a.sel = O
 bus.emit(DownEvent({"right"})); a.update(20)
 assert a.sel == O + 1, a.sel               # the press itself
-for _ in range(3):
+for _ in range(4):
     a.update(100); assert a.sel == O + 1
-a.update(100); assert a.sel == O + 2       # 400 ms: repeat starts
-a.update(70); assert a.sel == O + 3
-a.update(70); assert a.sel == O + 4
+a.update(100); assert a.sel == O + 2       # half a second: repeat starts
+a.update(100); a.update(100); assert a.sel == O + 3     # then five a second
+a.update(100); a.update(100); assert a.sel == O + 4
 a.update(30); assert a.sel == O + 4
 bus.emit(UpEvent({"right"}))
 a.update(500); assert a.sel == O + 4
@@ -242,6 +242,15 @@ assert c.state == "storage" and len(c._opts) == 3 and c._opt == 0
 press("down", app=c); press("confirm", app=c)
 assert c.state == "browse" and c.folder == card2 and len(c.files) == 2
 assert gstorage.load()["folder"] == card2
+# cards are called by their names, and one that can't be read by its place
+old_vfs = sys.modules.get("vfs"); mod("vfs", mount=lambda: [(None, "/"), (None, "/sdcard_6_1"), (None, "/sdcard_6_2")])
+import gallery.label as glabel, gallery.sdcards as gcards
+assert gstorage.title("/sdcard_6_1/Pictures") == "Card 6_1" and gstorage.title(gstorage.KEPT) == "Badge"
+glabel.device, glabel.read, real_label = (lambda p, apps: p), (lambda d: "PHOTOS"), (glabel.device, glabel.read)
+assert gstorage.title("/sdcard_6_1/Pictures") == "PHOTOS (6_1)" and gstorage.title("/sdcard") == "PHOTOS"
+glabel.device, glabel.read = real_label
+if old_vfs: sys.modules["vfs"] = old_vfs
+else: del sys.modules["vfs"]
 # the choice is remembered
 gstorage.current = gstorage.__dict__["current"]
 print(tag, "storage ok")
@@ -257,7 +266,7 @@ k.sel = O + 1; press("confirm", app=k); assert k.state == "view"
 press("confirm", app=k)           # keep: toast first, job next frame
 assert k._pending and k._toast_text == "Keeping..."
 k.update(20)
-assert k._toast_text == "Kept 1/10", k._toast_text
+assert k._toast_text == "Kept 1 of 10", k._toast_text
 assert gkeep.has(big + "/s.jpg") and gkeep.count() == 1
 press("confirm", app=k); k.update(20)       # again: remove
 assert k._toast_text == "Removed" and gkeep.count() == 0
@@ -325,7 +334,8 @@ press("right", app=sh); assert sh.entries[sh.sel] == show_dir + "/s2.jpg"
 press("left", app=sh); press("left", app=sh); assert sh.entries[sh.sel] == show_dir + "/s0.jpg"
 # the draw path is used: a stub ctx records what is drawn
 class Ctx:
-    CENTER = MIDDLE = 0
+    CENTER = MIDDLE = LEFT = 0
+    def text_width(self, s): return 9 * len(s)
     def __init__(self): self.imgs = []
     def __getattr__(self, n):
         def f(*a, **k): return self
@@ -425,6 +435,23 @@ press("down", app=st)                          # HDMI screen
 assert not st.hdmi_on
 press("right", app=st); assert st.hdmi_on and gstorage.load()["hdmi"] == "1"
 press("left", app=st); assert not st.hdmi_on and gstorage.load()["hdmi"] == "0"
+press("down", app=st)                          # round mask
+import gallery.hdmi as mhdmi
+sent = []
+mod("machine", I2C=lambda p: types.SimpleNamespace(writeto_mem=lambda a, r, d, addrsize: sent.append((p, a, r, d))))
+real_slot, mhdmi.find_slot = mhdmi.find_slot, lambda: 2
+class Kept:
+    d = {}; get = d.get
+    @classmethod
+    def set(cls, k, v): cls.d[k] = v
+    @staticmethod
+    def save(): pass
+mhdmi.settings = Kept
+assert mhdmi.round_mask()                      # on until switched off
+press("right", app=st); assert Kept.d == {"hdmi_round_mask": False} and sent == [(2, 0x50, 0x21, b"\x00")]
+press("left", app=st); assert mhdmi.round_mask() and sent[-1][3] == b"\x01"
+mhdmi.find_slot = lambda: None; press("right", app=st); assert len(sent) == 2 and not mhdmi.round_mask()   # not plugged in: kept for later
+mhdmi.settings, mhdmi._mask, mhdmi.find_slot = None, None, real_slot; sys.modules.pop("machine")
 press("down", app=st)                          # kept size
 assert gkeep.size == 240
 press("right", app=st); assert gkeep.size == 480 and gstorage.load()["keep_px"] == "480"
@@ -434,9 +461,37 @@ press("down", app=st)                          # sort
 assert st.sort == "name"
 press("right", app=st); assert st.sort == "newest" and gstorage.load()["sort"] == "newest"
 press("right", app=st); press("right", app=st); assert st.sort == "name"
-press("down", app=st)                          # clear kept
-before = gkeep.count()
-press("confirm", app=st); assert gkeep.count() == 0 and st._toast_text == "Cleared"
+press("down", app=st)                          # colours: one setting for every app
+import gallery.look as glook
+class Settings:
+    d = {}; get = d.get
+    @classmethod
+    def set(cls, k, v): cls.d[k] = v
+    @staticmethod
+    def save(): pass
+glook.settings = Settings
+press("right", app=st); assert glook.which() == 1 and Settings.d == {"app_colours": "contrast"}
+press("confirm", app=st); assert glook.which() == 2      # C goes onwards too
+press("confirm", app=st); assert glook.which() == 0
+glook.settings = None
+press("down", app=st)                          # delete kept: asks first, and "Keep them" is picked
+before = gkeep.count(); assert before
+press("confirm", app=st); assert st.state == "clear" and gkeep.count() == before
+press("confirm", app=st); assert st.state == "settings" and gkeep.count() == before
+press("confirm", app=st); press("down", app=st); press("cancel", app=st)
+assert st.state == "settings" and gkeep.count() == before      # F changes nothing
+press("confirm", app=st); press("down", app=st); press("confirm", app=st)
+assert st.state == "settings" and gkeep.count() == 0 and st._toast_text == "Deleted"
+press("confirm", app=st); assert st.state == "settings" and st._toast_text == "Nothing kept"
+# the hints follow what is being used
+class Key(set):
+    def __init__(self, names, keyboard): super().__init__(names); self.keyboard = keyboard
+    def find_parent_in_group(self, g): return self if self.keyboard and g == "Keyboard" else None
+assert st.inputs.hint(C="save", F="back") == "C: save  F: back"
+bus.emit(DownEvent(Key({"up"}, True))); bus.emit(UpEvent(Key({"up"}, True))); st.update(20)
+assert st.inputs.hint(F="back", C="save") == "Enter: save  Esc: back"
+bus.emit(DownEvent(Key({"up"}, False))); bus.emit(UpEvent(Key({"up"}, False))); st.update(20)
+assert st.inputs.hint(F="back", C="save") == "C: save  F: back"
 press("cancel", app=st); assert st.state == "home"
 # ---- a quick tap between two polls still counts (frames are slow with HDMI on) ----
 tp = make(["t%d.jpg" % i for i in range(3)])
@@ -612,12 +667,107 @@ press("right", app=hs); assert not hs.hdmi_on          # off again: nothing more
 press("right", app=hs); assert hs.hdmi_on and FakeDisplay.log.count(("attach", 4)) == 1   # already mirroring: left alone
 hs2 = make([], folder=real(2)); assert hs2.hdmi_on     # remembered: starts mirroring when the app opens
 FakeDisplay.mirror = set(); FakeDisplay.log = []
+
+# ---- full colour: an HDMI hexpansion with picture mode, as its firmware's picture_link.c takes it in ----
+import struct, gallery.photo as gphoto
+def fletcher(d):
+    x = y = 0
+    for v in d: x = (x + v) % 255; y = (y + x) % 255
+    return y << 8 | x
+class Hex:
+    def __init__(self): self.new = True; self.lose = 0; self.reset()
+    def reset(self): self.mode = 0; self.number = 0; self.rows = {}; self.sent = 0
+    def readfrom_mem(self, a, reg, n, addrsize):
+        assert reg == 0x8040
+        got = bytearray(15)
+        for r in self.rows: got[r // 8] |= 1 << (r & 7)
+        return ((b"PIC1" if self.new else b"\xff" * 4) + bytes((self.number, self.mode == 3)) + got + bytes(20))[:n]
+    def writeto_mem(self, a, reg, d, addrsize):
+        if reg == 0x21: self.round = d[0]; return
+        assert reg == 0x22 and 4 not in FakeDisplay.mirror; self.mode = d[0]
+    def write(self, d):
+        assert self.mode == 3 and len(d) == 1288 and d[:4] == b"TDHP"
+        self.sent += 1
+        if self.lose and self.sent % self.lose == 0: return
+        assert d[6] | d[7] << 8 == (fletcher(d[8:]) + (d[4] << 8) + d[5]) & 0xFFFF
+        if d[5] != self.number: self.number = d[5]; self.rows = {}
+        self.rows[d[4]] = bytes(d[8:])
+    def picture(self): return b"".join(self.rows[r] for r in range(120))
+hexp = Hex()
+class Spi:
+    open = 0
+    def __init__(self, *a, **k): Spi.open += 1
+    def write(self, d): hexp.write(bytes(d))
+    def deinit(self): Spi.open -= 1
+class P:
+    OUT = 1
+    def init(self, *a, **k): pass
+    def value(self, v): pass
+mod("machine", I2C=lambda p: hexp, SPI=Spi, Pin=P)
+mod("system.hexpansion.config", HexpansionConfig=lambda p: types.SimpleNamespace(pin=[P()] * 4))
+gphoto.time = types.SimpleNamespace(sleep_ms=lambda ms: None)
+def tdp(folder, name, seed):
+    import random as rnd
+    rows = [bytes(rnd.Random(seed * 1000 + r).randrange(256) for _ in range(1280)) for r in range(120)]
+    os.makedirs(folder + "/.hdmi", exist_ok=True)
+    with open(folder + "/.hdmi/" + name + ".tdp", "wb") as f:
+        f.write(b"TDP1" + b"".join(struct.pack("<H", fletcher(r)) + r for r in rows))
+    return b"".join(rows)
+def run_app(a, n=8):
+    for _ in range(n): a.draw(Ctx()); a.update(50)
+folder = real(4); pic0, pic1 = tdp(folder, "p00.png", 0), tdp(folder, "p01.png", 1)   # p02 and p03 have none
+FakeDisplay.mirror = {4}; n_screens = len(FakeScreen.made)
+hc = make([], folder=folder); hc.hdmi_on = True; assert len(hc.files) == 4
+hc.sel = hc._first; press("confirm", app=hc); run_app(hc)
+assert hexp.picture() == pic0 and hc.hdmi.full and hc.hdmi.active and len(FakeScreen.made) == n_screens and not FakeDisplay.mirror
+sent = hexp.sent; run_app(hc, 30); assert hexp.sent == sent == 120       # the hexpansion holds it: sent once
+c = Ctx(); hc.draw(c); assert not c.imgs                             # the badge shows the name, not the picture
+hexp.lose = 7
+press("right", app=hc); run_app(hc); assert hexp.picture() == pic1      # rows lost on the way are sent again
+hexp.lose = 0
+press("right", app=hc); run_app(hc)                                     # one without a copy: the second screen, as before
+assert hexp.round == 1
+assert hexp.mode == 0 and not hc.hdmi.full and Spi.open == 0 and len(FakeScreen.made) == n_screens + 1 and not FakeScreen.made[-1].closed
+press("left", app=hc); run_app(hc)
+assert hexp.picture() == pic1 and hc.hdmi.full and FakeScreen.made[-1].closed and not FakeDisplay.mirror
+press("cancel", app=hc); hc.update(20)                                  # out of the viewer: the mirror has it again
+assert hexp.mode == 0 and Spi.open == 0 and not hc.hdmi.active and 4 in FakeDisplay.mirror
+# the slideshow: nothing is shrunk or copied for pictures that go in full colour
+hc.sel = hc._first; hc.shuffle = False; goto(hc, "Slideshow"); hc.seconds = 2; run_app(hc)
+assert hexp.picture() == pic0 and hc.entries[hc._first] not in hc._views
+run_app(hc, 40); assert hexp.picture() == pic1
+run_app(hc, 40); assert hc.hdmi.screen and not hc.hdmi.full
+press("cancel", app=hc); hc.update(20); assert 4 in FakeDisplay.mirror and not hc.hdmi.active
+# a damaged copy, or a hexpansion that stops answering: the ordinary way, and the app goes on
+with open(folder + "/.hdmi/p00.png.tdp", "r+b") as f: f.truncate(50000)
+hc.state = "browse"; hc.sel = hc._first; hc._shown = None; press("confirm", app=hc); run_app(hc)
+assert hc.hdmi.screen and not hc.hdmi.full and Spi.open == 0 and hexp.mode == 0
+press("cancel", app=hc); hc.update(20)
+# older firmware in the hexpansion: exactly as before
+hexp.new = False; hexp.reset(); n_screens = len(FakeScreen.made)
+ho = make([], folder=folder); ho.hdmi_on = True; ho.sel = ho._first + 1; press("confirm", app=ho); run_app(ho)
+assert ho.hdmi.screen and hexp.sent == 0 and len(FakeScreen.made) == n_screens + 1
+press("cancel", app=ho); ho.update(20)
+# the official badge firmware has no mirror: full colour still works, without a complaint
+class Plain: pass
+hexp.new = True; hexp.reset(); FakeDisplay.mirror = set(); ghdmi.display = Plain
+hf = make([], folder=folder); hf.hdmi_on = False; hf._toast_text = None; hf.state = "settings"; hf._row = hf.ROWS.index("HDMI screen")
+press("right", app=hf); assert hf.hdmi_on and hf._toast_text is None
+hf.state = "browse"; hf.sel = hf._first + 1; press("confirm", app=hf); run_app(hf); assert hexp.picture() == pic1
+press("right", app=hf); run_app(hf)             # one without a copy can't go there: not left showing the last one
+assert hexp.mode == 0 and not hf.hdmi.active and hf._toast_text
+c = Ctx(); hf.draw(c); assert c.imgs            # it is on the badge's own screen instead
+press("cancel", app=hf); hf.update(20); assert hexp.mode == 0 and Spi.open == 0
+hf.hdmi_on = False
+for m in ("machine", "system.hexpansion.config"): sys.modules.pop(m)
+print(tag, "full colour ok")
 sys.modules.pop("system.hexpansion.util"); sys.modules.pop("system.hexpansion")
 ghdmi.display = real_display
 print(tag, "hdmi ok")
 
 class RecCtx:
-    CENTER = MIDDLE = 0
+    CENTER = MIDDLE = LEFT = 0
+    def text_width(self, s): return 9 * len(s)
     def __init__(self): self.calls = []; self.imgs = []; self.depth = 0
     def __getattr__(self, n):
         def f(*a, **k):
