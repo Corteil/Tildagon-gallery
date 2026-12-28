@@ -1,5 +1,6 @@
 import app
 import gc
+import os
 import random
 from math import pi
 
@@ -24,7 +25,23 @@ TOUCH_STEP = 1.0           # pads of finger travel round the ring per image
 MAX_PIXELS = 240 * 240
 PLUG_MS = 500           # how often to look whether the HDMI hexpansion is plugged in
 RESIZING = ("Resizing...",)
-SPARE = 32 * 1024       # besides the picture itself (twice), for its file and the unpacking
+SPARE = 32 * 1024       # besides what _memory() can work out
+
+
+def _memory(pixels, path, size=None):
+    """The free memory, in one piece, that drawing a picture can take. The badge holds it three times
+    at the most: unpacked, on its way to the screen's code, and as that code keeps it. Before those,
+    its file is there, and a JPEG's own workspace (up to 3 bytes a pixel), which leave gaps too small
+    to use. Its drawing code doesn't check that it got the last two: too little restarts the badge."""
+    other = path.lower().endswith((".png", ".gif"))
+    if size is None:
+        try:
+            size = os.stat(path)[6]
+        except OSError:
+            size = SPARE
+    return pixels * (3 * 4 if other else 3 * 3 + 3) + size + SPARE
+
+
 # The tiles of the home carousel: (name, its icon's colour). LEFT/RIGHT move between them, C opens one.
 HOME = (("Pictures", (0.7, 0.55, 1)), ("Slideshow", (0.3, 0.8, 0.5)),
         ("Search", (0.35, 0.65, 1)), ("Settings", (0.7, 0.7, 0.78)))
@@ -1016,14 +1033,11 @@ class GalleryApp(app.App):
         if size is None:
             self._note = ("Can't read", path.rsplit("/", 1)[-1])
             return
-        # The badge unpacks a picture (3 bytes a pixel, a PNG up to 4), then copies it. With room for
-        # the first but not for the copy the whole badge crashes, as its drawing code doesn't check.
-        pixels = size[0] * size[1]
-        deep = 4 if path.lower().endswith((".png", ".gif")) else 3
-        if MAX_PIXELS and pixels > MAX_PIXELS:
+        if MAX_PIXELS and size[0] * size[1] > MAX_PIXELS:
             _, _, w, h = _fit(*size)            # a shrunk JPEG is drawn instead
-            pixels, deep = w * h, 3
-        self._need = 2 * pixels * deep + SPARE
+            self._need = _memory(w * h, "shrunk.jpg", SPARE)
+        else:
+            self._need = _memory(size[0] * size[1], path)
         if self._no_room():
             self._note = ("Not enough memory", "for pictures.", "Restart the badge")
             return
