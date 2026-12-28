@@ -1,4 +1,5 @@
 import app
+import gc
 import random
 from math import pi
 
@@ -20,6 +21,7 @@ TOUCH_STEP = 1.0           # pads of finger travel round the ring per image
 # badge's real limit with `tools/prepare.py --test-ladder`, then raise or
 # lower this. 0 turns the check off.
 MAX_PIXELS = 240 * 240
+UNPACK = 200 * 1024     # bytes in one piece without which a picture can't be unpacked: it would be black
 # The tiles of the home carousel: (name, colour). LEFT/RIGHT move between them, OK opens one.
 HOME = (("Pictures", (0.45, 0.3, 0.7)), ("Slideshow", (0.1, 0.6, 0.3)),
         ("Search", (0.2, 0.5, 0.9)), ("Settings", (0.55, 0.55, 0.65)))
@@ -867,6 +869,9 @@ class GalleryApp(app.App):
         if size is None:
             self._note = ("Can't read", path.rsplit("/", 1)[-1])
             return
+        if self._no_room():
+            self._note = ("Not enough memory", "for pictures.", "Restart the badge")
+            return
         self._caption = (path.rsplit("/", 1)[-1], "%d x %d" % size)
         if MAX_PIXELS and size[0] * size[1] > MAX_PIXELS:
             small = None
@@ -887,6 +892,14 @@ class GalleryApp(app.App):
             return
         self._rect = _fit(size[0], size[1])
         self._ram = stage.lookup(path) if self.state == "show" else None
+
+    def _no_room(self):
+        """True if other apps have left too little memory to unpack a picture."""
+        left = stage.room()
+        if left is None or left >= UNPACK:
+            return False
+        gc.collect()        # Python gives back the parts of its heap that this empties
+        return stage.room() < UNPACK
 
     def _draw_info(self, ctx, path):
         """The badge's own screen while the TV shows the picture."""

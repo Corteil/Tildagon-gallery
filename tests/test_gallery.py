@@ -363,6 +363,28 @@ assert gstage.begin(bigsrc.replace("big", "big2")) is False     # (no such file)
 open(bigsrc.replace("big", "big2"), "wb").write(b"x" * 5000)
 assert gstage.begin(bigsrc.replace("big", "big2")); gstage.cancel(); assert gstage.copying() is None
 gstage._files.clear(); gstage._mounted = False; gstage.MOUNT = old_mount
+
+# Memory: other apps can leave too little to unpack a picture in (it would be black, with no error)
+esp = mod("esp32", HEAP_DATA=4, idf_heap_info=lambda k: [(2000000, 20000, free_block[0], 0), (225000, 54000, 43000, 0)])
+free_block = [12544]
+fs = {"mounts": []}
+real_vfs = sys.modules.get("vfs")
+Fat = type("VfsFat", (), {"__init__": lambda s, d: None, "mkfs": staticmethod(lambda d: None)})
+mod("vfs", VfsFat=Fat, mount=lambda f, p: fs["mounts"].append(p), umount=lambda p: fs["mounts"].remove(p))
+assert gstage.room() == 43000 and gstage.BLOCKS * 512 <= 200 * 1024
+assert gstage.start() is False and gstage.enabled and not fs["mounts"]  # too little room: from the card
+free_block[0] = 900000
+assert gstage.start() and fs["mounts"] == [gstage.MOUNT]                # and the next time it can
+gstage.stop(); assert not fs["mounts"]
+free_block[0] = 12544
+sh._measure(sh.files[0]); assert sh._note[0] == "Not enough memory" and sh._rect is None
+free_block[0] = 900000
+sh._measure(sh.files[0]); assert sh._note is None and sh._rect
+del sys.modules["esp32"]
+assert gstage.room() is None                                            # no telling: as before
+sh._measure(sh.files[0]); assert sh._rect
+if real_vfs: sys.modules["vfs"] = real_vfs
+else: del sys.modules["vfs"]
 print(tag, "slideshow ok")
 
 # ---- empty storage: nothing to open, nothing breaks ----

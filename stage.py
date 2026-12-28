@@ -20,11 +20,23 @@ except ImportError:       # not MicroPython (the PC tests)
         return a - b
 
 MOUNT = "/gallery_ram"
-BLOCKS = 1024          # x 512 bytes = 512 KB
+BLOCKS = 320           # x 512 bytes = 160 KB: four shrunk pictures are 30 to 80 KB. With 512 KB here, a
+                       # screenshot (115 KB in one piece) made Python take all the memory pictures are drawn with
+ROOM = 600 * 1024      # leave a free block this big for the badge to unpack a picture in
 enabled = True
 _files = {}            # source path -> path in the RAM disk
 _mounted = False
 _cur = None            # a copy in progress: [src, dst, source file, destination file]
+
+
+def room():
+    """The largest free block outside Python's heap, or None if there is no telling. ctx.image()
+    unpacks pictures there, and draws nothing, without an error, when it is too small."""
+    try:
+        import esp32
+        return max(h[2] for h in esp32.idf_heap_info(esp32.HEAP_DATA))
+    except (ImportError, AttributeError, ValueError):
+        return None
 
 
 class _RAM:
@@ -55,9 +67,18 @@ def start():
         return True
     if not enabled:
         return False
+    import gc
+    gc.collect()
+    dev = None
     try:
         import vfs
         dev = _RAM(BLOCKS)
+        left = room()
+        if left is not None and left < ROOM:
+            print("gallery: no RAM disk: only", left, "bytes left for pictures")
+            dev = None
+            gc.collect()
+            return False        # from the card this time; the next slideshow tries again
         vfs.VfsFat.mkfs(dev)
         vfs.mount(vfs.VfsFat(dev), MOUNT)
         _mounted = True
