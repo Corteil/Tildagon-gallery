@@ -56,8 +56,9 @@ app isn't needed. Without one fitted you get a "No HDMI hexpansion found" messag
 pictures stay on the badge. Plug one in or take it out at any time: Gallery notices within a second and
 moves the picture to the monitor, or back to the badge.
 
-**Full colour on the monitor, 640 x 480.** This needs an HDMI hexpansion firmware with picture mode
-(not released yet), and copies of the pictures made on a computer first:
+**Full colour on the monitor, 640 x 480.** This needs firmware
+[`pico2-v9`](https://github.com/Corteil/tildagon-HDMI-hextension/releases/tag/pico2-v9) or newer on the
+HDMI hexpansion, and copies of the pictures made on a computer first:
 
     python tools/prepare.py --hdmi ~/Photos /path/to/sdcard/Pictures
 
@@ -65,8 +66,8 @@ or, for pictures already on the card, `python tools/prepare.py --hdmi /path/to/s
 It needs Pillow and numpy. The copies are 154 KB each and go in a hidden `.hdmi` folder beside the
 pictures. With HDMI screen on, the viewer and slideshow use the copy when there is one. Pictures
 without a copy, and hexpansions with older firmware, work as above. Captions are not shown on
-the full-colour pictures. Tried on a badge with the hexpansion's test
-firmware: a picture takes about 0.4 s to appear, and a mixed slideshow ran for over half an hour.
+the full-colour pictures. Tried on a badge with
+`pico2-v9`: a picture takes about 0.4 s to appear. A mixed slideshow ran for over half an hour on a test version.
 
 | | Browse | Viewer | Slideshow |
 |---|---|---|---|
