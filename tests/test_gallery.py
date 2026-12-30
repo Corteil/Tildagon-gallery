@@ -435,6 +435,21 @@ for n in range(40):                      # and each time after that, with a phot
     assert len(sl.pictures()) == 1 + n % 7
     sl.frame += 1; sh._forget(sl); assert sl.pictures() == [], (n, sl.pictures())
 sl.image("now"); sh._forget(sl); assert sl.pictures() in (["now"], [])
+# official firmware (up to v2.2.1-rc1): ctx.texture() with five arguments restarts the badge, any other number is a TypeError
+class Restarted(BaseException): pass
+class Official(Slots):
+    depth = 0
+    def save(self): self.depth += 1; return self
+    def restore(self): self.depth -= 1; return self
+    def texture(self, *a):
+        if len(a) == 5: raise Restarted("ctx.texture() restarted the badge")
+        raise TypeError("function takes 6 positional arguments but %d were given" % (len(a) + 1))
+off = Official()
+for i in range(19): off.image("thumb%d" % i)
+for n in range(60):                      # nothing is freed first, but each photo takes the last one's place
+    off.frame += 1; sh._forget(off); assert off.depth == 0
+    off.image("photo%d" % n)
+    assert [p for p in off.pictures() if p[0] == "p"] == ["photo%d" % n] and len(off.pictures()) <= 19
 # the RAM disk is given up first
 free_block[0] = 900000; assert gstage.start() and gstage._mounted
 free_block[0] = 12544; assert sh._no_room() and not gstage._mounted

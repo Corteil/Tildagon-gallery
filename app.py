@@ -1070,7 +1070,9 @@ class GalleryApp(app.App):
             ctx.save()
             for i in range(32):
                 dot[0], dot[1], dot[3] = i, 77, 255     # each one different, or it is taken for the same
-                ctx.texture(dot, ctx.RGBA8, 1, 1, 4)
+                # None (no name) matters: official firmware (seen up to v2.2.1-rc1) restarts the badge
+                # on five arguments, and refuses six with the TypeError below.
+                ctx.texture(dot, ctx.RGBA8, 1, 1, 4, None)
             ctx.restore()
         except (AttributeError, TypeError, ValueError):
             ctx.restore()           # a firmware that does it in another way: there is still the check
